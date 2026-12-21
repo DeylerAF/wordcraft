@@ -301,8 +301,16 @@ impl Spin {
 
     /// The linear part (a, b, c, d: x' = a·x + c·y, y' = b·x + d·y).
     fn linear(self) -> [f32; 4] {
-        let r = normalize_degrees(self.deg).to_radians();
-        let (s, c) = r.sin_cos();
+        let deg = normalize_degrees(self.deg);
+        // Whole quarters exactly: the cosine of 90° in floating point is not quite 0, and the edges
+        // of a picture turned with it cross from one pixel to the next halfway along.
+        let (s, c) = match deg {
+            0.0 => (0.0, 1.0),
+            90.0 => (1.0, 0.0),
+            180.0 => (0.0, -1.0),
+            270.0 => (-1.0, 0.0),
+            _ => deg.to_radians().sin_cos(),
+        };
         let fx = if self.flip_h { -1.0 } else { 1.0 };
         let fy = if self.flip_v { -1.0 } else { 1.0 };
         [c * fx, s * fx, -s * fy, c * fy]
@@ -612,6 +620,15 @@ mod tests {
         // The centre stays where it is.
         let (cx, cy) = spin.apply(50.0, 40.0, 50.0, 40.0);
         assert!(close(cx, 50.0) && close(cy, 40.0));
+    }
+
+    #[test]
+    fn quarter_turns_are_exact() {
+        for (deg, linear) in
+            [(0.0, [1.0, 0.0, 0.0, 1.0]), (90.0, [0.0, 1.0, -1.0, 0.0]), (180.0, [-1.0, 0.0, 0.0, -1.0]), (-90.0, [0.0, -1.0, 1.0, 0.0])]
+        {
+            assert_eq!(Spin::new(deg, false, false).matrix(0.0, 0.0)[..4], linear, "{deg}");
+        }
     }
 
     #[test]
