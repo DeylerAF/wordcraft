@@ -1146,9 +1146,9 @@ fn resolve_sel(s: &mut Session, accept: bool, next: bool) -> CmdResult {
     if next { select_next_unresolved(s) } else { sel_result(s) }
 }
 
+/// The changes of the body: style definitions first, then the text, then the last section's.
 fn changes(s: &Session) -> Vec<Change> {
     let mut out: Vec<Change> = Vec::new();
-    let mk = |path: &wordcraft_doc::Path, off| Pos { story: StoryRef::Body, path: path.clone(), off };
     // Style-definition changes sit at the start of the document, as Word shows them.
     let start = s.doc.start_of(StoryRef::Body);
     for st in &s.doc.styles.styles {
@@ -1156,12 +1156,34 @@ fn changes(s: &Session) -> Vec<Change> {
             out.push(Change { style: Some(st.id.clone()), ..Change::format(start.clone(), start.clone(), rev, props) });
         }
     }
-    for path in s.doc.para_paths(StoryRef::Body) {
-        let Some(p) = s.doc.para(StoryRef::Body, &path) else { continue };
+    story_changes(s, StoryRef::Body, &mut out);
+    if let Some(ch) = &s.doc.last_section.fmt_change {
+        let end = s.doc.end_of(StoryRef::Body);
+        out.push(Change::format(end.clone(), end, ch.rev, fmt_revisions::section_diff(&s.doc.last_section)));
+    }
+    out
+}
+
+/// The changes of the whole document, as the Reviewing Pane lists them and Next / Previous Change
+/// go through them: the body's, then those of the headers, footers, notes, comments and text boxes
+/// in the order of their parts.
+fn all_changes(s: &Session) -> Vec<Change> {
+    let mut out = changes(s);
+    for id in s.doc.parts.keys() {
+        story_changes(s, StoryRef::Part(*id), &mut out);
+    }
+    out
+}
+
+/// The changes of the paragraphs of one story, and of the tables and sections in it.
+fn story_changes(s: &Session, story: StoryRef, out: &mut Vec<Change>) {
+    let mk = |path: &wordcraft_doc::Path, off| Pos { story, path: path.clone(), off };
+    for path in s.doc.para_paths(story) {
+        let Some(p) = s.doc.para(story, &path) else { continue };
         // A table's, row's and cell's changes sit at the start of the cell's first paragraph.
         // At the cell's first paragraph of its own: after a nested table that starts the cell, say.
         if let Some((tp, r, c)) = path.cell()
-            && let Some(t) = s.doc.table(StoryRef::Body, &tp)
+            && let Some(t) = s.doc.table(story, &tp)
             && let Some(cell) = t.rows.get(r).and_then(|x| x.cells.get(c))
             && cell.blocks.iter().position(|b| b.as_para().is_some()) == Some(path.last())
         {
@@ -1226,17 +1248,12 @@ fn changes(s: &Session) -> Vec<Change> {
             let end = mk(&path, p.len());
             out.push(Change::format(end.clone(), end, ch.rev, fmt_revisions::char_diff(&p.mark)));
         }
-        out.extend(mark_change(s, StoryRef::Body, &path));
+        out.extend(mark_change(s, story, &path));
         if let Some(ch) = p.section.as_ref().and_then(|x| x.fmt_change.as_ref().map(|ch| (ch.rev, x))) {
             let end = mk(&path, p.len());
             out.push(Change::format(end.clone(), end, ch.0, fmt_revisions::section_diff(ch.1)));
         }
     }
-    if let Some(ch) = &s.doc.last_section.fmt_change {
-        let end = s.doc.end_of(StoryRef::Body);
-        out.push(Change::format(end.clone(), end, ch.rev, fmt_revisions::section_diff(&s.doc.last_section)));
-    }
-    out
 }
 
 /// The formatting changes in the body, for balloons: (position, author, properties set, style id).
@@ -1360,7 +1377,7 @@ pub fn has_deletions(doc: &wordcraft_doc::Document) -> bool {
 }
 
 pub(super) fn nav_change(s: &mut Session, dir: i32) -> CmdResult {
-    let list = changes(s);
+    let list = all_changes(s);
     let caret = s.sel.ordered();
     // From a navigated style change, the one next to it in the list (they share their anchor).
     let at = navigated_target(s).and_then(|t| list.iter().position(|c| is_target(c, &t)));
@@ -1380,7 +1397,7 @@ pub(super) fn nav_change(s: &mut Session, dir: i32) -> CmdResult {
 /// one that starts and ends there (an empty paragraph's, a paragraph mark's or a table's
 /// formatting), else the first change in the document.
 fn select_next_unresolved(s: &mut Session) -> CmdResult {
-    let list = changes(s);
+    let list = all_changes(s);
     let caret = s.sel.ordered().0;
     if let Some(c) = list.iter().find(|c| c.a >= caret).or(list.first()) {
         select_change(s, c);
@@ -1388,8 +1405,21 @@ fn select_next_unresolved(s: &mut Session) -> CmdResult {
     sel_result(s)
 }
 
+/// The word for a kind of part in the list of changes.
+fn part_word(kind: wordcraft_doc::PartKind) -> &'static str {
+    use wordcraft_doc::PartKind;
+    match kind {
+        PartKind::Header => "header",
+        PartKind::Footer => "footer",
+        PartKind::Footnote => "footnote",
+        PartKind::Endnote => "endnote",
+        PartKind::Comment => "comment",
+        PartKind::TextBox => "textBox",
+    }
+}
+
 pub(super) fn list_changes(s: &mut Session, _: &Value) -> CmdResult {
-    let list = changes(s);
+    let list = all_changes(s);
     Ok(Value::Array(
         list.iter()
             .map(|c| {
@@ -1400,6 +1430,12 @@ pub(super) fn list_changes(s: &mut Session, _: &Value) -> CmdResult {
                     "text": s.doc.copy_range(&c.a, &c.b).plain_text(),
                     "author": rev.map(|r| r.author.clone()), "date": rev.map(|r| r.instant().to_string()),
                 });
+                // Where a change outside the body is: the kind of its part.
+                if let StoryRef::Part(id) = c.a.story
+                    && let Some(part) = s.doc.parts.get(&id)
+                {
+                    v["where"] = json!(part_word(part.kind));
+                }
                 if c.kind == "format" {
                     v["description"] = json!(fmt_revisions::describe(&c.props));
                     v["props"] = json!(c.props);

@@ -2515,3 +2515,40 @@ fn new_comment_keeps_comments_pane_closed_when_balloons_show() {
     inline.run("review.newComment", &json!({})).unwrap();
     assert!(inline.view.comments_pane, "Inline mode opens the Comments pane so the comment has a box");
 }
+
+/// Changes in a header and in a footnote are in the Reviewing Pane after the body's, with where
+/// they are; Next Change goes on to them, and one of them is accepted alone by its selection.
+#[test]
+fn changes_in_headers_and_notes_are_listed_after_the_body() {
+    let mut s = Session::new(Document::new());
+    s.view.proofing = false;
+    s.run("document.setText", &json!({"text": "Body"})).unwrap();
+    s.run("review.trackChanges", &json!({"value": true})).unwrap();
+    s.run("caret.docEnd", &json!({})).unwrap();
+    s.run("text.insert", &json!({"text": " added"})).unwrap();
+    s.run("references.footnote", &json!({})).unwrap();
+    s.run("text.insert", &json!({"text": "note"})).unwrap();
+    s.run("caret.docStart", &json!({})).unwrap();
+    s.run("insert.editHeader", &json!({"page": 0})).unwrap();
+    s.run("text.insert", &json!({"text": "top"})).unwrap();
+    s.run("insert.closeHeader", &json!({})).unwrap();
+    let list = s.run("review.changes", &json!({})).unwrap().as_array().cloned().unwrap();
+    let seen: Vec<(String, Option<String>)> =
+        list.iter().map(|c| (c["text"].as_str().unwrap_or("").to_string(), c["where"].as_str().map(str::to_string))).collect();
+    assert_eq!(seen.first(), Some(&(" added".to_string(), None)), "the body's change comes first: {seen:?}");
+    assert!(seen.contains(&("top".to_string(), Some("header".to_string()))), "{seen:?}");
+    assert!(seen.iter().any(|(text, at)| text.contains("note") && at.as_deref() == Some("footnote")), "{seen:?}");
+    // Next Change from the body's last change goes on into the parts.
+    s.run("caret.docEnd", &json!({})).unwrap();
+    s.run("review.nextChange", &json!({})).unwrap();
+    assert_ne!(s.sel.focus.story, wordcraft_doc::StoryRef::Body);
+    // The header's insertion, accepted by its selection, leaves the others.
+    let header = list.iter().find(|c| c["where"] == "header").unwrap();
+    s.run("select.range", &json!({"anchor": header["start"], "focus": header["end"]})).unwrap();
+    s.run("review.accept", &json!({})).unwrap();
+    let left = s.run("review.changes", &json!({})).unwrap().as_array().cloned().unwrap();
+    assert_eq!(left.len(), list.len() - 1);
+    assert!(left.iter().all(|c| c["where"] != "header"));
+    s.run("review.rejectAll", &json!({})).unwrap();
+    assert_eq!(s.run("review.changes", &json!({})).unwrap(), json!([]));
+}
