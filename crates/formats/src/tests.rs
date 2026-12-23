@@ -9,7 +9,7 @@ use crate::{export, import};
 use craft_flow::{self as model, FBlock, Kind};
 
 /// A small PNG made with `craft-image-codecs`.
-fn png() -> Vec<u8> {
+pub(crate) fn png() -> Vec<u8> {
     let mut rgba = Vec::with_capacity(8 * 4 * 4);
     for _y in 0..4 {
         for x in 0..8 {
@@ -511,7 +511,39 @@ fn the_height_of_a_band_has_its_spacing_in_it() {
     // A band that says no height is as tall as its text and the spacing.
     let file = String::from_utf8(flat_odt_with_bands("3cm", "2cm")).unwrap().replace(r#" fo:min-height="3cm""#, "");
     let s = import("fodt", file.as_bytes()).unwrap().unwrap().last_section;
-    assert!(near(s.margin_top, cm(2.0)) && near(s.header_gap, cm(0.25)), "{s:?}");
+    assert!(near(s.margin_top, cm(2.25)) && near(s.header_gap, cm(0.25)), "{s:?}");
+    // One lower than its spacing keeps all of this.
+    let file = String::from_utf8(flat_odt_with_bands("1cm", "2cm")).unwrap().replace(r#"fo:margin-bottom="0.25cm""#, r#"fo:margin-bottom="1.5cm""#);
+    let mut doc = import("fodt", file.as_bytes()).unwrap().unwrap();
+    for _ in 0..3 {
+        let s = &doc.last_section;
+        assert!(near(s.margin_top, cm(3.5)) && near(s.header_gap, cm(1.5)), "{s:?}");
+        doc = import("odt", &export("odt", &doc).unwrap().unwrap()).unwrap().unwrap();
+    }
+}
+
+#[test]
+fn a_monospaced_font_of_the_whole_text_is_kept() {
+    let font = |d: &Document| d.styles.resolve_char(None, &CharProps::default()).font;
+    let mut doc = Document::new();
+    Arc::make_mut(&mut doc.styles).default_chr.font = Some("Liberation Mono".into());
+    doc.body = vec![para_block(Paragraph::with_text("typed", CharProps::default()))];
+    for ext in ["odt", "ott", "fodt", "odt"] {
+        doc = import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap();
+        assert_eq!(font(&doc), "Liberation Mono", "{ext}");
+    }
+    // The font by the name of its face, and what Standard says goes before it.
+    let file = |default: &str, standard: &str| {
+        format!(
+            r#"<?xml version="1.0"?><office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text"><office:font-face-decls><style:font-face style:name="Mono1" svg:font-family="&apos;Courier Prime&apos;, monospace"/><style:font-face style:name="Sans1" svg:font-family="Arial"/></office:font-face-decls><office:styles><style:default-style style:family="graphic"><style:text-properties style:font-name="Consolas"/></style:default-style><style:default-style style:family="paragraph"><style:text-properties {default}/></style:default-style><style:style style:name="Standard" style:family="paragraph"><style:text-properties {standard}/></style:style></office:styles><office:body><office:text><text:p>typed</text:p></office:text></office:body></office:document>"#
+        )
+    };
+    let opened = |default: &str, standard: &str| font(&import("fodt", file(default, standard).as_bytes()).unwrap().unwrap());
+    assert_eq!(opened(r#"style:font-name="Mono1""#, ""), "Courier Prime");
+    assert_eq!(opened(r#"fo:font-family="&apos;Courier New&apos;""#, r#"fo:font-size="11pt""#), "Courier New");
+    assert_eq!(opened(r#"style:font-name="Mono1""#, r#"style:font-name="Sans1""#), "Arial");
+    assert_eq!(opened(r#"style:font-name="Sans1""#, ""), "Arial");
+    assert_ne!(opened("", ""), "Consolas", "the font of the shapes is not the text's");
 }
 
 #[test]

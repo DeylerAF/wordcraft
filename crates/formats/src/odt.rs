@@ -5,9 +5,19 @@ use std::sync::Arc;
 use wordcraft_doc::para::{InlineObject, PTabAlign, PTabBase};
 use wordcraft_doc::props::{TabAlign, TabLeader, TabStop};
 use wordcraft_doc::styles::StyleSheet;
-use wordcraft_doc::{Block, Document, PartKind, SectionProps};
+use wordcraft_doc::table::MAX_TABLE_DEPTH;
+use wordcraft_doc::{Block, Document, PartKind, SectionProps, Table};
 
 use crate::shared_section;
+
+mod bands;
+mod frames;
+mod lists;
+mod looks;
+mod part;
+mod settle;
+#[cfg(test)]
+mod tests;
 
 pub use craft_odf::text::{CryptError, TEMPLATE_MIME, TEXT_MIME, decrypt, encrypt, is_encrypted};
 
@@ -15,15 +25,52 @@ pub use craft_odf::text::{CryptError, TEMPLATE_MIME, TEXT_MIME, decrypt, encrypt
 const MIN_TEXT_ROOM: f32 = 36.0;
 
 /// A shared document opened as a WordCraft one, the bands of its headers and footers as tall as
-/// LibreOffice has them ([`take_spacing`]) and its pages keeping the text room they leave
-/// ([`keep_text_room`]).
-fn from_shared(shared: craft_wordmodel::Document, spacings: &[Spacing]) -> Result<Document, String> {
+/// LibreOffice has them ([`take_spacing`]), its pages keeping the text room they leave
+/// ([`keep_section_room`]), its text in the font its file says ([`fixed_font`]) and its styles
+/// with all that the file's say ([`looks::read`]). `styles` is the file's `styles.xml`.
+fn from_shared(shared: craft_wordmodel::Document, styles: &[u8]) -> Result<Document, String> {
     let mut doc = wordcraft_docx::from_shared_model(shared).map_err(|e| e.to_string())?;
+    let names = craft_xml::Canonical::new(craft_odf::NAMESPACES);
+    let root = craft_xml::Options::canonical(&names).parse(styles).ok();
+    let spacings = root.as_ref().map(dynamic_spacings).unwrap_or_default();
     each_section(&mut doc, &mut |sec| {
-        take_spacing(sec, spacings);
+        take_spacing(sec, &spacings);
         keep_section_room(sec);
     });
+    if let Some(font) = root.as_ref().and_then(fixed_font) {
+        Arc::make_mut(&mut doc.styles).default_chr.font = Some(font);
+    }
+    lists::read(&mut doc);
+    each_table(&mut doc, &|table| _ = table.props.cell_margins.get_or_insert([0.0; 4]));
+    if let Some(root) = &root {
+        looks::read(&mut doc, root);
+    }
     Ok(doc)
+}
+
+/// The font of a file's default paragraph style when it is a monospaced one that its Standard
+/// style leaves as it is. The shared reader passes such a font over (to it monospaced text is
+/// code), so a document written in one opened in the font of a document that names none, and so
+/// did every copy the writer had saved, which puts a document's font there.
+fn fixed_font(root: &craft_xml::El) -> Option<String> {
+    let styles = root.child("office:styles")?;
+    let paragraph = |e: &&craft_xml::El| e.attr("style:family") == Some("paragraph");
+    // a font face stands for its family
+    let family = |text: &craft_xml::El| {
+        let named = text.attr("style:font-name").map(|name| {
+            let mut faces = root.children("office:font-face-decls").flat_map(|list| list.children("style:font-face"));
+            faces.find(|face| face.attr("style:name") == Some(name)).and_then(|face| face.attr("svg:font-family")).unwrap_or(name).to_string()
+        });
+        let family = text.attr("fo:font-family").map(str::to_string).or(named)?;
+        let family = family.split(',').next().unwrap_or_default().trim().trim_matches(['\'', '"']).to_string();
+        (!family.is_empty()).then_some(family)
+    };
+    let own = |style: &craft_xml::El| style.child("style:text-properties").and_then(family);
+    if styles.children("style:style").filter(paragraph).find(|s| s.attr("style:name") == Some("Standard")).and_then(own).is_some() {
+        return None;
+    }
+    let default = styles.children("style:default-style").filter(paragraph).filter_map(own).last()?;
+    craft_wordmodel::font_kind::is_mono(&default).then_some(default)
 }
 
 /// The most layouts of a file whose bands are looked at ([`dynamic_spacings`]).
@@ -37,11 +84,9 @@ struct Spacing {
     spacing: f32,
 }
 
-/// The bands with dynamic spacing of a file's page layouts, `styles` its `styles.xml` or all of a
-/// flat file. LibreOffice writes it for every document that comes from a Word one.
-fn dynamic_spacings(styles: &[u8]) -> Vec<Spacing> {
-    let names = craft_xml::Canonical::new(craft_odf::NAMESPACES);
-    let Ok(root) = craft_xml::Options::canonical(&names).parse(styles) else { return Vec::new() };
+/// The bands with dynamic spacing of a file's page layouts. LibreOffice writes it for every
+/// document that comes from a Word one.
+fn dynamic_spacings(root: &craft_xml::El) -> Vec<Spacing> {
     let mut out = Vec::new();
     let layouts = root.children("office:automatic-styles").flat_map(|list| list.children("style:page-layout"));
     for layout in layouts.take(MAX_SPACINGS) {
@@ -56,12 +101,6 @@ fn dynamic_spacings(styles: &[u8]) -> Vec<Spacing> {
         }
     }
     out
-}
-
-/// `styles.xml` of a package; nothing where there is none.
-fn styles_part(bytes: &[u8]) -> Vec<u8> {
-    let part = craft_odf::Package::open(bytes, &craft_odf::Limits::DEFAULT).and_then(|mut p| p.read("styles.xml"));
-    part.ok().flatten().unwrap_or_default()
 }
 
 /// The height of a header's or footer's band has its spacing in it: with `fo:min-height="3cm"` and
@@ -80,12 +119,32 @@ fn take_spacing(sec: &mut SectionProps, spacings: &[Spacing]) {
     let shown = |set: &wordcraft_doc::section::HeaderSet| set.default.is_some() || set.first.is_some() || set.even.is_some();
     if shown(&sec.headers) {
         let spacing = of(sec.header_gap, sec.margin_top - sec.header);
-        sec.margin_top = (sec.margin_top - spacing).max(sec.header.min(sec.margin_top));
+        // a band lower than its spacing is as tall as that: its text pushes the rest down anyway
+        let least = (sec.header + sec.header_gap.max(0.0)).min(sec.margin_top);
+        sec.margin_top = (sec.margin_top - spacing).max(least);
     }
     if shown(&sec.footers) {
         let spacing = of(sec.footer_gap, sec.margin_bottom - sec.footer);
-        sec.margin_bottom = (sec.margin_bottom - spacing).max(sec.footer.min(sec.margin_bottom));
+        let least = (sec.footer + sec.footer_gap.max(0.0)).min(sec.margin_bottom);
+        sec.margin_bottom = (sec.margin_bottom - spacing).max(least);
     }
+}
+
+/// Runs `change` on every table of a document. A cell of a file that says nothing of the room
+/// inside it has none, where one of Word's has a little; the ones that do say it keep theirs.
+fn each_table(doc: &mut Document, change: &dyn Fn(&mut Table)) {
+    fn walk(blocks: &mut [Arc<Block>], change: &dyn Fn(&mut Table), depth: usize) {
+        for block in blocks.iter_mut().filter(|b| matches!(***b, Block::Table(_))) {
+            if let Block::Table(table) = Arc::make_mut(block) {
+                change(table);
+                if depth < MAX_TABLE_DEPTH {
+                    table.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|cell| walk(&mut cell.blocks, change, depth + 1));
+                }
+            }
+        }
+    }
+    walk(&mut doc.body, change, 0);
+    doc.parts.values_mut().for_each(|part| walk(&mut part.blocks, change, 0));
 }
 
 /// Runs `change` on every section of a document.
@@ -133,26 +192,33 @@ fn keep_section_room(sec: &mut SectionProps) {
 }
 
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
-    from_shared(craft_odf::text::import(bytes)?, &dynamic_spacings(&styles_part(bytes)))
+    let (settled, styles) = settle::package(bytes);
+    from_shared(craft_odf::text::import(settled.as_deref().unwrap_or(bytes))?, &styles)
 }
 
 pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> {
-    from_shared(craft_odf::text::import_on(bytes, &shared_section(page)?)?, &dynamic_spacings(&styles_part(bytes)))
+    let (settled, styles) = settle::package(bytes);
+    from_shared(craft_odf::text::import_on(settled.as_deref().unwrap_or(bytes), &shared_section(page)?)?, &styles)
 }
 
 pub fn import_flat(bytes: &[u8]) -> Result<Document, String> {
-    from_shared(craft_odf::text::import_flat(bytes)?, &dynamic_spacings(bytes))
+    import(&package_of(bytes)?)
 }
 
 pub fn import_flat_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> {
-    from_shared(craft_odf::text::import_flat_on(bytes, &shared_section(page)?)?, &dynamic_spacings(bytes))
+    import_on(&package_of(bytes)?, page)
+}
+
+/// A flat file taken apart into a package, as the shared reader does to open one.
+fn package_of(flat: &[u8]) -> Result<Vec<u8>, String> {
+    craft_odf::flat::to_package(flat, TEXT_MIME, &craft_odf::Limits::DEFAULT).map_err(|e| format!("FODT: {e}"))
 }
 
 /// The shared model an OpenDocument file is written from. ODF's `dc:date` is an instant (a `Z`
 /// means UTC), so a tracked change is dated by its UTC time where it is known: its `date` is the
 /// local wall-clock time Word writes in `w:date` (#6851).
 fn odf_model(doc: &Document) -> Result<craft_wordmodel::Document, String> {
-    let mut shared = crate::to_shared(&with_ptab_stops(doc))?;
+    let mut shared = crate::to_shared(&looks::mark(with_ptab_stops(doc)))?;
     for r in &mut shared.revisions {
         if let Some(utc) = &r.date_utc {
             r.date = utc.clone();
@@ -245,13 +311,13 @@ fn ptab_stop(align: PTabAlign, base: PTabBase, leader: TabLeader, width: f32, in
 }
 
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
-    craft_odf::text::export(&odf_model(doc)?)
+    craft_odf::text::export(&odf_model(doc)?).map(|bytes| looks::write(bytes, doc))
 }
 
 pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
-    craft_odf::text::export_template(&odf_model(doc)?)
+    craft_odf::text::export_template(&odf_model(doc)?).map(|bytes| looks::write(bytes, doc))
 }
 
 pub fn export_flat(doc: &Document) -> Result<Vec<u8>, String> {
-    craft_odf::text::export_flat(&odf_model(doc)?)
+    craft_odf::flat::from_package(&export(doc)?, &craft_odf::Limits::DEFAULT).map_err(|e| format!("FODT: {e}"))
 }
