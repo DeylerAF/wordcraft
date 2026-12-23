@@ -14,12 +14,92 @@ pub use craft_odf::text::{CryptError, TEMPLATE_MIME, TEXT_MIME, decrypt, encrypt
 /// Text room, points, that header and footer bands leave on a page (as Page Setup's margins must).
 const MIN_TEXT_ROOM: f32 = 36.0;
 
-/// A shared document opened as a WordCraft one, its pages keeping the text room the header and
-/// footer bands leave ([`keep_text_room`]).
-fn from_shared(shared: craft_wordmodel::Document) -> Result<Document, String> {
+/// A shared document opened as a WordCraft one, the bands of its headers and footers as tall as
+/// LibreOffice has them ([`take_spacing`]) and its pages keeping the text room they leave
+/// ([`keep_text_room`]).
+fn from_shared(shared: craft_wordmodel::Document, spacings: &[Spacing]) -> Result<Document, String> {
     let mut doc = wordcraft_docx::from_shared_model(shared).map_err(|e| e.to_string())?;
-    keep_text_room(&mut doc);
+    each_section(&mut doc, &mut |sec| {
+        take_spacing(sec, spacings);
+        keep_section_room(sec);
+    });
     Ok(doc)
+}
+
+/// The most layouts of a file whose bands are looked at ([`dynamic_spacings`]).
+const MAX_SPACINGS: usize = 256;
+
+/// The band of a header or footer with dynamic spacing (`style:dynamic-spacing`), in points: the
+/// shared reader keeps no trace of its spacing, only the two together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spacing {
+    height: f32,
+    spacing: f32,
+}
+
+/// The bands with dynamic spacing of a file's page layouts, `styles` its `styles.xml` or all of a
+/// flat file. LibreOffice writes it for every document that comes from a Word one.
+fn dynamic_spacings(styles: &[u8]) -> Vec<Spacing> {
+    let names = craft_xml::Canonical::new(craft_odf::NAMESPACES);
+    let Ok(root) = craft_xml::Options::canonical(&names).parse(styles) else { return Vec::new() };
+    let mut out = Vec::new();
+    let layouts = root.children("office:automatic-styles").flat_map(|list| list.children("style:page-layout"));
+    for layout in layouts.take(MAX_SPACINGS) {
+        for (band, gap) in [("style:header-style", "fo:margin-bottom"), ("style:footer-style", "fo:margin-top")] {
+            let Some(band) = layout.child(band).and_then(|b| b.child("style:header-footer-properties")) else { continue };
+            let length = |name: &str| band.attr(name).and_then(craft_odf::units::length_pt).map(|v| v as f32).filter(|v| *v >= 0.0);
+            if band.attr("style:dynamic-spacing").is_some_and(|v| v.trim() == "true")
+                && let Some(spacing) = length(gap).filter(|v| *v > 0.0)
+            {
+                out.push(Spacing { height: length("fo:min-height").or_else(|| length("svg:height")).unwrap_or(0.0), spacing });
+            }
+        }
+    }
+    out
+}
+
+/// `styles.xml` of a package; nothing where there is none.
+fn styles_part(bytes: &[u8]) -> Vec<u8> {
+    let part = craft_odf::Package::open(bytes, &craft_odf::Limits::DEFAULT).and_then(|mut p| p.read("styles.xml"));
+    part.ok().flatten().unwrap_or_default()
+}
+
+/// The height of a header's or footer's band has its spacing in it: with `fo:min-height="3cm"` and
+/// `fo:margin-bottom="1cm"` LibreOffice starts the text 3 cm below the header's start, not 4
+/// (measured, with dynamic spacing or without; a header taller than what the spacing leaves pushes
+/// the text down, the spacing kept below it unless it is dynamic). The writer of `craft-odf`
+/// writes it so too, but its reader adds the two, so a file made elsewhere had less text on each
+/// page than it should, and less again after each save.
+fn take_spacing(sec: &mut SectionProps, spacings: &[Spacing]) {
+    let of = |gap: f32, room: f32| {
+        if gap > 0.0 {
+            return gap;
+        }
+        spacings.iter().find(|s| (s.height + s.spacing - room).abs() < 0.05).map_or(0.0, |s| s.spacing)
+    };
+    let shown = |set: &wordcraft_doc::section::HeaderSet| set.default.is_some() || set.first.is_some() || set.even.is_some();
+    if shown(&sec.headers) {
+        let spacing = of(sec.header_gap, sec.margin_top - sec.header);
+        sec.margin_top = (sec.margin_top - spacing).max(sec.header.min(sec.margin_top));
+    }
+    if shown(&sec.footers) {
+        let spacing = of(sec.footer_gap, sec.margin_bottom - sec.footer);
+        sec.margin_bottom = (sec.margin_bottom - spacing).max(sec.footer.min(sec.margin_bottom));
+    }
+}
+
+/// Runs `change` on every section of a document.
+fn each_section(doc: &mut Document, change: &mut dyn FnMut(&mut SectionProps)) {
+    for b in &mut doc.body {
+        // only the paragraphs that end a section are copied to be changed
+        if b.as_para().is_some_and(|p| p.section.is_some())
+            && let Block::Para(p) = &mut *Arc::make_mut(b)
+            && let Some(sec) = p.section.as_mut()
+        {
+            change(sec);
+        }
+    }
+    change(&mut doc.last_section);
 }
 
 /// A page's header and footer bands grow its margins, and a band as tall as the page (to fit a
@@ -31,17 +111,6 @@ fn from_shared(shared: craft_wordmodel::Document) -> Result<Document, String> {
 ///
 /// `craft-odf` caps a band at the page's longer side rather than at the room left for text; this
 /// is the guard that keeps the text on the page until the shared reader makes the same one.
-fn keep_text_room(doc: &mut Document) {
-    for b in &mut doc.body {
-        if let Block::Para(p) = &mut *Arc::make_mut(b)
-            && let Some(sec) = p.section.as_mut()
-        {
-            keep_section_room(sec);
-        }
-    }
-    keep_section_room(&mut doc.last_section);
-}
-
 fn keep_section_room(sec: &mut SectionProps) {
     if !(sec.page_h.is_finite() && sec.margin_top.is_finite() && sec.margin_bottom.is_finite()) {
         return;
@@ -64,19 +133,19 @@ fn keep_section_room(sec: &mut SectionProps) {
 }
 
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
-    from_shared(craft_odf::text::import(bytes)?)
+    from_shared(craft_odf::text::import(bytes)?, &dynamic_spacings(&styles_part(bytes)))
 }
 
 pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> {
-    from_shared(craft_odf::text::import_on(bytes, &shared_section(page)?)?)
+    from_shared(craft_odf::text::import_on(bytes, &shared_section(page)?)?, &dynamic_spacings(&styles_part(bytes)))
 }
 
 pub fn import_flat(bytes: &[u8]) -> Result<Document, String> {
-    from_shared(craft_odf::text::import_flat(bytes)?)
+    from_shared(craft_odf::text::import_flat(bytes)?, &dynamic_spacings(bytes))
 }
 
 pub fn import_flat_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> {
-    from_shared(craft_odf::text::import_flat_on(bytes, &shared_section(page)?)?)
+    from_shared(craft_odf::text::import_flat_on(bytes, &shared_section(page)?)?, &dynamic_spacings(bytes))
 }
 
 /// The shared model an OpenDocument file is written from. ODF's `dc:date` is an instant (a `Z`

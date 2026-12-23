@@ -476,15 +476,42 @@ fn a_header_band_as_tall_as_the_page_leaves_the_text_room() {
     let (left, s) = room("29.7cm", "1cm");
     assert!(left >= 36.0 - 0.05, "text room {left}: {s:?}");
     // The header still starts at the page margin; the text right after as much band as fits.
-    assert!(near(s.header, cm(2.0)) && near(s.margin_top, s.page_h - cm(3.0) - 36.0), "{s:?}");
+    assert!(near(s.header, cm(2.0)) && near(s.margin_top, s.page_h - cm(2.5) - 36.0), "{s:?}");
     // A footer as tall as the page leaves it too, and so do both at once.
     let (left, s) = room("0.5cm", "29.7cm");
-    assert!(left >= 36.0 - 0.05 && near(s.margin_top, cm(2.75)), "text room {left}: {s:?}");
+    assert!(left >= 36.0 - 0.05 && near(s.margin_top, cm(2.5)), "text room {left}: {s:?}");
     let (left, s) = room("29.7cm", "29.7cm");
     assert!(left >= 36.0 - 0.05, "text room {left}: {s:?}");
     // Bands that fit are as stated.
     let (_, s) = room("0.5cm", "1cm");
-    assert!(near(s.margin_top, cm(2.75)) && near(s.margin_bottom, cm(3.0)), "{s:?}");
+    assert!(near(s.margin_top, cm(2.5)) && near(s.margin_bottom, cm(2.5)), "{s:?}");
+}
+
+/// The height of a band has its spacing in it, as in LibreOffice (measured: with a 3 cm band and
+/// 1 cm of spacing the text starts 3 cm below the header's start, dynamic spacing or not), and a
+/// save says the same, so a document keeps its lines on their pages however often it is saved.
+#[test]
+fn the_height_of_a_band_has_its_spacing_in_it() {
+    let cm = |v: f32| v * 72.0 / 2.54;
+    let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+    for dynamic in ["", r#" style:dynamic-spacing="false""#, r#" style:dynamic-spacing="true""#] {
+        let file = String::from_utf8(flat_odt_with_bands("3cm", "2cm")).unwrap();
+        let file = file.replace(r#"fo:margin-bottom="0.25cm"/>"#, &format!(r#"fo:margin-bottom="1cm"{dynamic}/>"#));
+        let file = file.replace(r#"fo:margin-top="0.5cm"/>"#, &format!(r#"fo:margin-top="0.5cm"{dynamic}/>"#));
+        let mut doc = import("fodt", file.as_bytes()).unwrap().unwrap();
+        for (ext, turn) in [("fodt", 1), ("odt", 2), ("ott", 3), ("fodt", 4)] {
+            let s = &doc.last_section;
+            assert!(near(s.header, cm(2.0)) && near(s.margin_top, cm(5.0)), "{dynamic} {turn}: {s:?}");
+            assert!(near(s.footer, cm(1.5)) && near(s.margin_bottom, cm(3.5)), "{dynamic} {turn}: {s:?}");
+            // text taller than the band keeps the spacing below it, unless that is dynamic
+            assert!(near(s.header_gap, if dynamic.contains("true") { 0.0 } else { cm(1.0) }), "{dynamic} {turn}: {s:?}");
+            doc = import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap();
+        }
+    }
+    // A band that says no height is as tall as its text and the spacing.
+    let file = String::from_utf8(flat_odt_with_bands("3cm", "2cm")).unwrap().replace(r#" fo:min-height="3cm""#, "");
+    let s = import("fodt", file.as_bytes()).unwrap().unwrap().last_section;
+    assert!(near(s.margin_top, cm(2.0)) && near(s.header_gap, cm(0.25)), "{s:?}");
 }
 
 #[test]

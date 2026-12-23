@@ -9102,6 +9102,7 @@ dependencies = [
  "craft-wordmodel",
  "craft-xls",
  "craft-xlsx",
+ "craft-xml",
  "craft-zip",
  "encoding_rs",
  "log",

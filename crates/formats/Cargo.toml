@@ -22,6 +22,7 @@ craft-wordmodel = { workspace = true }
 craft-rtf = { workspace = true }
 craft-flow = { workspace = true }
 craft-odf = { workspace = true }
+craft-xml = { workspace = true }
 craft-markdown = { workspace = true }
 craft-html = { workspace = true }
 craft-latex = { workspace = true }
