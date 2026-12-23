@@ -1,4 +1,4 @@
-use super::arrange::{MAX_OFFSET, bounds, copy_to, move_with_text, order, unalign};
+use super::arrange::{bounds, copy_to, move_with_text, order};
 use super::embedded::{has_embedded_file, save_embedded};
 use super::group::{add_object, group, ungroup};
 use super::picture::{PictureLight, adjust, clear_lum, crop, each_picture, relook, remove_background, reset, shape_size, size};
@@ -8,6 +8,7 @@ use super::select::{
     has_placeable, has_shape, has_shape_or_canvas, has_sizable, has_stacked, is_shape_or_canvas, obj_size, objects_list, selected_or_text_box,
     target_objects, with_float, with_floats_matching, with_obj, with_turnable_floats,
 };
+use super::several::{align_selected, has_several, nudge};
 use super::shape::{NO_TEXT_BOX, can_link, has_text_box, link_text_box, set_text_body, shape_effects, text_box_target};
 use super::{CmdError, CommandSpec, InlineObject, Pos, Rgb, Selection, Spin, TextVert, VAlign, Wrap, WrapText, json, p, sel_result};
 use wordcraft_doc::picfx::PicFx;
@@ -286,20 +287,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("arrange.copyTo", "Copy to", "Layout › Arrange", copy_to)
             .params(r#"{"x": pt, "y": pt, "page"?: n} | {"to": Pos}  (Ctrl+drag: a copy of the selected object lands with its top-left there, or an In Line with Text one at the text position `to`, and is selected; the original and the clipboard stay as they were)"#)
             .when(has_placeable),
-        CommandSpec::new("arrange.nudge", "Nudge", "Layout › Arrange", |s, v| {
-            let d = |k| p::f32(v, k).unwrap_or(0.0).clamp(-MAX_OFFSET, MAX_OFFSET);
-            let (dx, dy) = (d("dx"), d("dy"));
-            if let Some(r) = crate::cmd::canvas::member_nudge(s, dx, dy) {
-                return r;
-            }
-            unalign(s)?;
-            with_float(s, |f| {
-                f.x = (f.x + dx).clamp(-MAX_OFFSET, MAX_OFFSET);
-                f.y = (f.y + dy).clamp(-MAX_OFFSET, MAX_OFFSET);
-            })
-        })
-        .params(r#"{"dx"?: pt, "dy"?: pt}"#)
-        .when(has_floating),
+        CommandSpec::new("arrange.nudge", "Nudge", "Layout › Arrange", nudge)
+            .params(r#"{"dx"?: pt, "dy"?: pt}  (the selected objects)"#)
+            .when(has_floating),
+        CommandSpec::new("arrange.alignSelected", "Align Selected Objects", "Layout › Arrange › Align", align_selected)
+            .params(r#"{"value": "left|center|right|top|middle|bottom|horizontally|vertically"}  (the selected objects of a page, with each other: by one of their sides or their middles, or spread with the same gap between them; add objects with select.addObject)"#)
+            .when(has_several),
         CommandSpec::new("arrange.group", "Group", "Layout › Arrange", group)
             .params(r#"{}  (groups the selected pictures, shapes and text boxes: the selected one plus those added with select.addObject)"#)
             .when(can_group),

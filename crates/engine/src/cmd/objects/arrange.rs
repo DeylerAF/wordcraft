@@ -356,21 +356,21 @@ pub(super) fn order(s: &mut Session, v: &Value) -> CmdResult {
     Ok(json!({"object": serde_json::to_value(object).unwrap_or(Value::Null), "count": targets.len()}))
 }
 
-/// Turn the selected floating object's alignment (left, centred, …) into an offset from its
+/// Turn the alignment (left, centred, …) of the floating object at `pos` into an offset from its
 /// column / paragraph that keeps it where it is, so it can be moved by an offset.
-pub(super) fn unalign(s: &mut Session) -> Result<(), CmdError> {
+pub(super) fn unalign(s: &mut Session, pos: &Pos) -> Result<(), CmdError> {
     use wordcraft_doc::para::Anchor;
-    let (pos, obj) = selected_or_text_box(s).ok_or_else(|| CmdError::Disabled("no picture or shape selected".into()))?;
-    let Some((_, _, float)) = obj.frame() else { return Ok(()) };
+    let obj = s.doc.para_at(pos).and_then(|p| p.object_at(pos.off)).ok_or_else(|| CmdError::Disabled("no picture or shape selected".into()))?;
+    let Some(float) = obj.frame().map(|(_, _, f)| f.clone()) else { return Ok(()) };
     if float.h_align.is_none() && float.v_align.is_none() {
         return Ok(());
     }
-    let hit = s.layout().object(&pos, s.page_hint).ok_or_else(|| CmdError::Failed("the object isn't laid out".into()))?;
+    let hit = s.layout().object(pos, s.page_hint).ok_or_else(|| CmdError::Failed("the object isn't laid out".into()))?;
     let (ox, oy) = (
         if float.h_rel == Anchor::Page { hit.rect.x } else { hit.rect.x - hit.origin.x },
         if float.v_rel == Anchor::Page { hit.rect.y } else { hit.rect.y - hit.origin.y },
     );
-    edit_float(s, &pos, |f| {
+    edit_float(s, pos, |f| {
         if f.h_align.is_some() {
             f.h_align = None;
             if f.h_rel != Anchor::Page {
@@ -388,9 +388,9 @@ pub(super) fn unalign(s: &mut Session) -> Result<(), CmdError> {
     })?;
     if float.v_align.is_some()
         && float.v_rel != Anchor::Page
-        && let Some(offset) = shifted_float_offset(s, &pos, hit.page, hit.rect.y, hit.origin.y)
+        && let Some(offset) = shifted_float_offset(s, pos, hit.page, hit.rect.y, hit.origin.y)
     {
-        edit_float(s, &pos, |f| f.y = offset.clamp(-MAX_OFFSET, MAX_OFFSET))?;
+        edit_float(s, pos, |f| f.y = offset.clamp(-MAX_OFFSET, MAX_OFFSET))?;
     }
     Ok(())
 }

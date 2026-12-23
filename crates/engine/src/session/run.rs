@@ -252,9 +252,9 @@ impl Session {
         let rev_before = self.rev;
         self.run_depth = self.run_depth.saturating_add(1);
         let _anchor_command = mutates.then(|| self.suspend_text_box_anchor_reuse_for_command());
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match crate::cmd::canvas::member_command(self, id, params) {
-            Some(r) => r,
-            None => crate::cmd::column::dispatch(self, id, mutates, run, params),
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let of_objects = crate::cmd::canvas::member_command(self, id, params).or_else(|| crate::cmd::objects::picked_command(self, id));
+            of_objects.unwrap_or_else(|| crate::cmd::column::dispatch(self, id, mutates, run, params))
         }));
         self.run_depth = self.run_depth.saturating_sub(1);
         let mut result = match result {
@@ -597,10 +597,14 @@ impl Session {
                         | "arrange.rotate"
                         | "arrange.rotation"
                         | "arrange.order"
+                        | "arrange.nudge"
+                        | "arrange.alignSelected"
                         | "shape.alignText"
                         | "shape.textDirection"
                 ));
-        if !keeps_multi_select && (spec.mutates || self.sel != *sel_before) {
+        // Selecting the first of them again selects it alone.
+        let selects_one = matches!(id, "select.range" | "select.objects");
+        if !keeps_multi_select && (spec.mutates || selects_one || self.sel != *sel_before) {
             self.also_selected.clear();
         }
         // A canvas member stays picked while its canvas does and nothing else is selected.

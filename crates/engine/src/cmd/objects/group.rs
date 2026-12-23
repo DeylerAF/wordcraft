@@ -161,7 +161,7 @@ pub(super) fn ungroup(s: &mut Session, _: &Value) -> CmdResult {
         let hit = s.layout().object(&pos, s.page_hint).ok_or_else(|| CmdError::Failed("the object isn't laid out".into()))?;
         move_object(s, pos, Some(hit.page as u64), hit.rect.x, hit.rect.y, (*w, *h))?
     } else {
-        unalign(s)?;
+        unalign(s, &pos)?;
         pos
     };
     let obj = s.doc.para_at(&pos).and_then(|p| p.object_at(pos.off)).cloned().ok_or_else(|| CmdError::Failed("object vanished".into()))?;
