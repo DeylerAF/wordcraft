@@ -50,14 +50,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 ControlKind::Date { full_date: String::new(), format: "M/d/yyyy".into(), lid: "en-US".into(), calendar: "gregorian".into(), store_as: "dateTime".into() },
             )
         })
-        .params(r#"{"title"?: string, "tag"?: string, "format"?: "M/d/yyyy", "date"?: "YYYY-MM-DD"}"#),
+        .params(r#"{"title"?: string, "tag"?: string, "format"?: "M/d/yyyy", "language"?: tag of the names of months and days (default en-US), "date"?: "YYYY-MM-DD"}"#),
         CommandSpec::new("developer.repeatingSection", "Repeating Section Content Control", LOC, |s, v| {
             insert(s, v, ControlKind::RepeatingSection { title: String::new(), no_insert_delete: false })
         })
         .params(INSERT),
         CommandSpec::new("developer.designMode", "Design Mode", LOC, design_mode).params(r#"{"value"?: bool}"#).pure(),
         CommandSpec::new("developer.properties", "Properties", LOC, properties).params(
-            r#"{"control"?: tag or title, "title"?: string, "tag"?: string, "lockDelete"?: bool, "lockEdit"?: bool, "temporary"?: bool, "multiLine"?: bool, "placeholder"?: string, "items"?: [string | {"display", "value"}], "format"?: "M/d/yyyy", "checkedSymbol"?: char, "uncheckedSymbol"?: char}"#,
+            r#"{"control"?: tag or title, "title"?: string, "tag"?: string, "lockDelete"?: bool, "lockEdit"?: bool, "temporary"?: bool, "multiLine"?: bool, "placeholder"?: string, "items"?: [string | {"display", "value"}], "format"?: "M/d/yyyy", "language"?: tag of a date's months and days, "checkedSymbol"?: char, "uncheckedSymbol"?: char}"#,
         ),
         CommandSpec::new("developer.control", "Content Control at Selection", LOC, info).params(r#"{"control"?: tag or title, "at"?: pos}"#).pure(),
         CommandSpec::new("developer.toggleCheckBox", "Toggle Check Box", LOC, toggle_check_box).params(r#"{"control"?: tag or title, "at"?: pos, "value"?: bool}"#),
@@ -446,9 +446,12 @@ fn insert(s: &mut Session, v: &Value, kind: ControlKind) -> CmdResult {
                 *items = i;
             }
         }
-        ControlKind::Date { format, .. } => {
+        ControlKind::Date { format, lid, .. } => {
             if let Some(f) = short(v, "format").filter(|f| !f.trim().is_empty()) {
                 *format = f;
+            }
+            if let Some(l) = date_language(v)? {
+                *lid = l;
             }
         }
         ControlKind::CheckBox { checked, .. } => *checked = p::bool(v, "checked").unwrap_or(false),
@@ -484,10 +487,10 @@ fn insert(s: &mut Session, v: &Value, kind: ControlKind) -> CmdResult {
         ControlKind::CheckBox { checked, checked_char, unchecked_char, .. } => {
             ((if *checked { *checked_char } else { *unchecked_char }).to_string(), base.clone())
         }
-        ControlKind::Date { full_date, format, .. } if p::str(v, "date").is_some() => {
+        ControlKind::Date { full_date, format, lid, .. } if p::str(v, "date").is_some() => {
             let (y, m, d) = p::str(v, "date").and_then(parse_date).ok_or_else(|| CmdError::Params("date: YYYY-MM-DD".into()))?;
             *full_date = format!("{y:04}-{m:02}-{d:02}T00:00:00Z");
-            (format_date_value(format, y, m, d), base.clone())
+            (format_date_value_in(format, Some(lid), y, m, d), base.clone())
         }
         _ => {
             ctl.showing_placeholder = true;
@@ -577,9 +580,10 @@ pub fn describe(s: &Session, r: &ControlRange) -> Value {
             out["items"] = json!(items.iter().map(|i| json!({"display": i.display, "value": i.value()})).collect::<Vec<_>>());
             out["value"] = json!(last_value);
         }
-        ControlKind::Date { full_date, format, .. } => {
+        ControlKind::Date { full_date, format, lid, .. } => {
             out["date"] = json!(full_date.get(..10).unwrap_or(""));
             out["format"] = json!(format);
+            out["language"] = json!(lid);
         }
         _ => {}
     }
@@ -591,7 +595,7 @@ fn info(s: &mut Session, v: &Value) -> CmdResult {
     Ok(describe(s, &r))
 }
 
-fn apply_kind_properties(c: &mut ContentControl, v: &Value) -> Option<String> {
+fn apply_kind_properties(c: &mut ContentControl, v: &Value) -> Result<Option<String>, CmdError> {
     let mut content = None;
     match &mut c.kind {
         ControlKind::Text { multi_line } => {
@@ -604,15 +608,21 @@ fn apply_kind_properties(c: &mut ContentControl, v: &Value) -> Option<String> {
                 *items = i;
             }
         }
-        ControlKind::Date { format, full_date, .. } => {
-            if let Some(f) = short(v, "format").filter(|f| !f.trim().is_empty()) {
+        ControlKind::Date { format, full_date, lid, .. } => {
+            let (new_format, new_language) = (short(v, "format").filter(|f| !f.trim().is_empty()), date_language(v)?);
+            let changed = new_format.is_some() || new_language.is_some();
+            if let Some(f) = new_format {
                 *format = f;
-                // The shown date follows the new format.
-                if let Some((y, m, d)) = parse_date(full_date)
-                    && !c.showing_placeholder
-                {
-                    content = Some(format_date_value(format, y, m, d));
-                }
+            }
+            if let Some(l) = new_language {
+                *lid = l;
+            }
+            // The shown date follows the new format and language.
+            if changed
+                && let Some((y, m, d)) = parse_date(full_date)
+                && !c.showing_placeholder
+            {
+                content = Some(format_date_value_in(format, Some(lid), y, m, d));
             }
         }
         ControlKind::CheckBox { checked, checked_char, unchecked_char, .. } => {
@@ -626,7 +636,7 @@ fn apply_kind_properties(c: &mut ContentControl, v: &Value) -> Option<String> {
         }
         _ => {}
     }
-    content
+    Ok(content)
 }
 
 fn properties(s: &mut Session, v: &Value) -> CmdResult {
@@ -650,7 +660,7 @@ fn properties(s: &mut Session, v: &Value) -> CmdResult {
         }
         c.placeholder_text = t;
     }
-    if let Some(kc) = apply_kind_properties(&mut c, v) {
+    if let Some(kc) = apply_kind_properties(&mut c, v)? {
         content = Some(kc);
     }
     if let Some(text) = content {
@@ -761,12 +771,14 @@ fn choose_item(s: &mut Session, v: &Value) -> CmdResult {
 
 fn set_date(s: &mut Session, v: &Value) -> CmdResult {
     let r = target(s, v)?;
-    let ControlKind::Date { format, .. } = &r.control.kind else { return Err(CmdError::Disabled("the selection isn't in a date picker".into())) };
+    let ControlKind::Date { format, lid, .. } = &r.control.kind else {
+        return Err(CmdError::Disabled("the selection isn't in a date picker".into()));
+    };
     if !r.control.lock.can_edit() {
         return Err(locked(s, CANT_EDIT));
     }
     let (y, m, d) = p::str(v, "date").and_then(parse_date).ok_or_else(|| CmdError::Params("date: YYYY-MM-DD".into()))?;
-    let text = format_date_value(format, y, m, d);
+    let text = format_date_value_in(format, Some(lid), y, m, d);
     let props = replacement_props(s, &r);
     let end = set_content(s, &r, &text, &props)?;
     if let Some(c) = s.doc.control_mut(&r.start) {
@@ -801,9 +813,23 @@ fn remove_control(s: &mut Session, v: &Value) -> CmdResult {
     sel_result(s)
 }
 
-/// A date with a date picture (`M/d/yyyy`, `dddd, MMMM d, yyyy`…).
+/// The language a date picker writes its months and days in (`language`, a tag); None without one.
+fn date_language(v: &Value) -> Result<Option<String>, CmdError> {
+    let Some(tag) = p::str(v, "language").map(str::trim).filter(|l| !l.is_empty()) else { return Ok(None) };
+    if !super::insert::has_date_names(tag) {
+        return Err(CmdError::Params(format!("language: no names of months and days in `{}`", tag.chars().take(35).collect::<String>())));
+    }
+    Ok(Some(tag.to_string()))
+}
+
+/// A date with a date picture (`M/d/yyyy`, `dddd, MMMM d, yyyy`…), in English.
 pub fn format_date_value(fmt: &str, y: i64, m: u32, d: u32) -> String {
-    super::insert::format_date_parts(fmt, y, m as usize, d, (0, 0, 0), days_from_civil(y, m, d))
+    format_date_value_in(fmt, None, y, m, d)
+}
+
+/// [`format_date_value`] with the names of months and days in the language `lang` (`w:lid`).
+pub fn format_date_value_in(fmt: &str, lang: Option<&str>, y: i64, m: u32, d: u32) -> String {
+    super::insert::format_date_parts_in(fmt, lang, y, m as usize, d, (0, 0, 0), days_from_civil(y, m, d))
 }
 
 #[cfg(test)]
@@ -1094,5 +1120,30 @@ mod editing_tests {
             assert!(kinds.contains(&k), "{k:?} in {kinds:?}");
         }
         assert_eq!(doc.plain_text(StoryRef::Body), s.doc.plain_text(StoryRef::Body));
+    }
+
+    /// A date control writes its date in the language it is given, keeps it in the file, and shows
+    /// the same date in another one when that changes.
+    #[test]
+    fn a_date_control_has_a_language() {
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        let picker = json!({"tag": "when", "format": "dddd, d 'de' MMMM 'de' yyyy", "language": "es-ES", "date": "2026-12-23"});
+        run(&mut s, "developer.datePicker", picker);
+        assert_eq!(run(&mut s, "developer.control", json!({"control": "when"}))["language"], "es-ES");
+        assert_eq!(text(&s), "miércoles, 23 de diciembre de 2026");
+        run(&mut s, "developer.setDate", json!({"control": "when", "date": "2026-10-11"}));
+        assert_eq!(text(&s), "domingo, 11 de octubre de 2026");
+        let mut back = Session::new(wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap());
+        run(&mut back, "developer.setDate", json!({"control": "when", "date": "2026-01-02"}));
+        assert_eq!(text(&back), "viernes, 2 de enero de 2026", "the file keeps it");
+        run(&mut s, "developer.properties", json!({"control": "when", "language": "fr-FR", "format": "d MMMM yyyy"}));
+        assert_eq!(text(&s), "11 octobre 2026");
+        let refused = s.run("developer.properties", &json!({"control": "when", "language": "ja-JP"}));
+        assert!(matches!(refused, Err(crate::CmdError::Params(_))));
+        assert!(matches!(s.run("developer.datePicker", &json!({"language": "ja-JP"})), Err(crate::CmdError::Params(_))));
+        // Without one it is English, as before.
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        run(&mut s, "developer.datePicker", json!({"tag": "when", "format": "MMMM d, yyyy", "date": "2026-12-23"}));
+        assert_eq!(text(&s), "December 23, 2026");
     }
 }

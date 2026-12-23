@@ -35,14 +35,32 @@ fn story_has_page_field(doc: &wordcraft_doc::Document, story: StoryRef, except: 
     false
 }
 
-fn page_number_paragraph(style: &str, align: Align, x_of_y: bool) -> Result<Paragraph, CmdError> {
+/// The words of "Page X of Y" around its two numbers when the command gives none.
+const PAGE_OF: [&str; 2] = ["Page ", " of "];
+
+/// The words around the numbers of "Page X of Y" in `v` (`words`: the text before the page's
+/// number and the text between it and the count), for a document in another language.
+fn page_words(v: &Value) -> Result<[String; 2], CmdError> {
+    let bad = || CmdError::Params("words: the text before the page's number and the text before the count, 64 characters at most each".into());
+    let Some(words) = v.get("words").filter(|w| !w.is_null()) else { return Ok(PAGE_OF.map(str::to_string)) };
+    let [before, between] = words.as_array().map(Vec::as_slice).ok_or_else(bad)? else { return Err(bad()) };
+    let word = |w: &Value| {
+        w.as_str()
+            .filter(|t| t.chars().count() <= 64 && !t.chars().any(|c| c.is_control() || c == wordcraft_doc::para::OBJ))
+            .map(str::to_string)
+            .ok_or_else(bad)
+    };
+    Ok([word(before)?, word(between)?])
+}
+
+fn page_number_paragraph(style: &str, align: Align, x_of_y: Option<&[String; 2]>) -> Result<Paragraph, CmdError> {
     let field = InlineObject::Field { instr: "PAGE".into(), result: "1".into(), locked: false, dirty: false, code: false, form: String::new() };
     let mut para = Paragraph::new().styled(style);
     para.props.align = Some(align);
     para.props.tabs = Some(vec![TabStop { pos: 0.0, align: TabAlign::Clear, leader: Default::default() }]);
-    if x_of_y {
-        para.insert_text(0, "Page  of ", &CharProps::default())?;
-        para.insert_object(5, field, &CharProps { bold: Some(true), ..Default::default() })?;
+    if let Some([before, between]) = x_of_y {
+        para.insert_text(0, &format!("{before}{between}"), &CharProps::default())?;
+        para.insert_object(before.len(), field, &CharProps { bold: Some(true), ..Default::default() })?;
         let end = para.len();
         para.insert_object(
             end,
@@ -75,7 +93,8 @@ pub(super) fn page_number(s: &mut Session, v: &Value) -> CmdResult {
         "right" => Align::Right,
         _ => Align::Center,
     };
-    let x_of_y = p::str(v, "format").is_some_and(|f| f.contains("of"));
+    let words = page_words(v)?;
+    let x_of_y = p::str(v, "format").is_some_and(|f| f.contains("of")).then_some(&words);
     let field = InlineObject::Field { instr: "PAGE".into(), result: "1".into(), locked: false, dirty: false, code: false, form: String::new() };
     if position == "current" {
         let props = s.typing_props();
@@ -97,10 +116,13 @@ pub(super) fn page_number(s: &mut Session, v: &Value) -> CmdResult {
             blocks.iter().enumerate().find_map(|(i, block)| {
                 let Block::Para(existing) = &**block else { return None };
                 let Some(align @ (Align::Left | Align::Center | Align::Right)) = existing.props.align else { return None };
-                [false, true]
+                // "Page X of Y" in the words asked for now or in the English ones: any others are
+                // a person's own text.
+                let english = PAGE_OF.map(str::to_string);
+                [None, Some(&words), Some(&english)]
                     .into_iter()
-                    .any(|x_of_y| {
-                        page_number_paragraph(style, align, x_of_y).is_ok_and(|mut p| {
+                    .any(|words| {
+                        page_number_paragraph(style, align, words).is_ok_and(|mut p| {
                             if p.objects.len() != existing.objects.len() {
                                 return false;
                             }
@@ -147,8 +169,8 @@ pub(super) fn page_number(s: &mut Session, v: &Value) -> CmdResult {
 /// Insert date and time at the caret or selection, formatted with a Word picture or default format.
 pub(super) fn date_time(s: &mut Session, v: &Value) -> CmdResult {
     let language = p::str(v, "language");
-    if language.is_some_and(|l| !matches!(l, "en-US" | "pt-BR")) {
-        return Err(CmdError::Params("language must be en-US or pt-BR".into()));
+    if let Some(l) = language.filter(|l| !has_date_names(l)) {
+        return Err(CmdError::Params(format!("language: no names of months and days in `{}`", l.chars().take(35).collect::<String>())));
     }
     let mut props = s.typing_props();
     if let Some(lang) = language {
@@ -220,6 +242,8 @@ struct DateNames {
     default: &'static str,
     /// The picture of a `TIME` field without `\@`.
     default_time: &'static str,
+    /// The picture of a date written out in full, as a cover page shows it.
+    long: &'static str,
 }
 
 const ENGLISH: DateNames = DateNames {
@@ -229,6 +253,41 @@ const ENGLISH: DateNames = DateNames {
     days_short: ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"],
     default: "M/d/yyyy",
     default_time: "h:mm am/pm",
+    long: "MMMM d, yyyy",
+};
+
+/// Spanish (Windows NLS `es-ES`, which Word uses): lower-case names without a point in the
+/// abbreviations, and `dd/MM/yyyy` for a field without a picture.
+const SPANISH: DateNames = DateNames {
+    months: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+    months_short: ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"],
+    days: ["jueves", "viernes", "sábado", "domingo", "lunes", "martes", "miércoles"],
+    days_short: ["jue", "vie", "sáb", "dom", "lun", "mar", "mié"],
+    default: "dd/MM/yyyy",
+    default_time: "HH:mm",
+    long: "d 'de' MMMM 'de' yyyy",
+};
+
+/// French (Windows NLS `fr-FR`): lower-case names, a point after a month or day cut short.
+const FRENCH: DateNames = DateNames {
+    months: ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"],
+    months_short: ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."],
+    days: ["jeudi", "vendredi", "samedi", "dimanche", "lundi", "mardi", "mercredi"],
+    days_short: ["jeu.", "ven.", "sam.", "dim.", "lun.", "mar.", "mer."],
+    default: "dd/MM/yyyy",
+    default_time: "HH:mm",
+    long: "d MMMM yyyy",
+};
+
+/// Italian (Windows NLS `it-IT`): lower-case names, three letters without a point when cut short.
+const ITALIAN: DateNames = DateNames {
+    months: ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
+    months_short: ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"],
+    days: ["giovedì", "venerdì", "sabato", "domenica", "lunedì", "martedì", "mercoledì"],
+    days_short: ["gio", "ven", "sab", "dom", "lun", "mar", "mer"],
+    default: "dd/MM/yyyy",
+    default_time: "HH:mm",
+    long: "d MMMM yyyy",
 };
 
 /// Portuguese (observed in Word for Mac with a pt-BR document): lower-case names, `MMM` = `out`,
@@ -240,6 +299,7 @@ const PORTUGUESE: DateNames = DateNames {
     days_short: ["qui", "sex", "sáb", "dom", "seg", "ter", "qua"],
     default: "dd/MM/yyyy",
     default_time: "h:mm am/pm",
+    long: "d 'de' MMMM 'de' yyyy",
 };
 
 /// German (Word's Windows NLS forms): `MMMM` = `März`, `MMM` = `Mrz`, `ddd` = `Fr` (two
@@ -251,6 +311,7 @@ const GERMAN: DateNames = DateNames {
     days_short: ["Do", "Fr", "Sa", "So", "Mo", "Di", "Mi"],
     default: "dd.MM.yyyy",
     default_time: "HH:mm",
+    long: "d. MMMM yyyy",
 };
 
 /// Austrian Standard German: January is `Jänner`, abbreviated `Jän` (Österreichisches
@@ -262,22 +323,42 @@ const GERMAN_AUSTRIA: DateNames = DateNames {
     days_short: ["Do", "Fr", "Sa", "So", "Mo", "Di", "Mi"],
     default: "dd.MM.yyyy",
     default_time: "HH:mm",
+    long: "d. MMMM yyyy",
 };
 
 /// Choose month and weekday names from the language tag: the primary subtag picks the language,
 /// and a region subtag refines it (`de-AT` writes `Jänner`). Tags compare case-insensitively, as
 /// `w:lang` values do.
 fn date_names(lang: Option<&str>) -> &'static DateNames {
-    let mut subtags = lang.unwrap_or("").trim().split(['-', '_']);
-    let primary = subtags.next().unwrap_or("");
-    if primary.eq_ignore_ascii_case("pt") {
-        &PORTUGUESE
-    } else if primary.eq_ignore_ascii_case("de") {
+    known_date_names(lang.unwrap_or("")).unwrap_or(&ENGLISH)
+}
+
+/// [`date_names`] of a language that has names here, and None for any other.
+fn known_date_names(lang: &str) -> Option<&'static DateNames> {
+    let mut subtags = lang.trim().split(['-', '_']);
+    let primary = subtags.next().unwrap_or("").to_ascii_lowercase();
+    Some(match primary.as_str() {
+        "en" => &ENGLISH,
+        "pt" => &PORTUGUESE,
+        "es" => &SPANISH,
+        "fr" => &FRENCH,
+        "it" => &ITALIAN,
         // Austria keeps `Jänner` / `Jän`; Germany and Switzerland keep `Januar` / `Jan`.
-        if subtags.any(|region| region.eq_ignore_ascii_case("AT")) { &GERMAN_AUSTRIA } else { &GERMAN }
-    } else {
-        &ENGLISH
-    }
+        "de" if subtags.any(|region| region.eq_ignore_ascii_case("AT")) => &GERMAN_AUSTRIA,
+        "de" => &GERMAN,
+        _ => return None,
+    })
+}
+
+/// Whether the names of the months and days are known in the language of the tag `lang`: a date
+/// in any other language is written with the English ones.
+pub fn has_date_names(lang: &str) -> bool {
+    lang.len() <= 35 && known_date_names(lang).is_some()
+}
+
+/// The picture of a date written out in full (`22 de diciembre de 2026`) in the language `lang`.
+pub fn long_date_picture(lang: Option<&str>) -> &'static str {
+    date_names(lang).long
 }
 
 /// The picture Word gives a `DATE` field that has no `\@` switch, in the field's language.
@@ -462,7 +543,9 @@ pub(super) fn cover_page(s: &mut Session, v: &Value) -> CmdResult {
     }
     blocks
         .push(Block::Para(Paragraph::with_text(&author, CharProps { bold: Some(true), color: Some(TextColor::Rgb(accent)), ..Default::default() })));
-    let mut date = Paragraph::with_text(&format_date("MMMM d, yyyy"), CharProps::default());
+    // The date as the document's own language writes it out.
+    let lang = s.doc.styles.resolve_char(None, &CharProps::default()).lang;
+    let mut date = Paragraph::with_text(&format_date_in(long_date_picture(lang.as_deref()), lang.as_deref()), CharProps::default());
     date.insert_text(date.len(), "\u{000C}", &CharProps::default())?;
     blocks.push(Block::Para(date));
     let frag = wordcraft_doc::edit::Fragment::new(blocks, Default::default(), Default::default());

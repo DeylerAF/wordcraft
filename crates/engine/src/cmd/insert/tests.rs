@@ -537,6 +537,82 @@ fn date_pictures_take_the_day_period_token() {
     assert_eq!(at(0, 0, "h:mm am/pm"), "12:00 AM");
 }
 
+/// The months and days of a date in the languages that have them here, the picture each writes a
+/// date out with, and no others: a tag in another language is refused, not answered in English.
+#[test]
+fn dates_are_written_in_the_language_asked_for() {
+    // Wednesday, 20 810 days after 1 January 1970.
+    let at = |lang: &str, pic: &str| format_date_parts_in(pic, Some(lang), 2026, 12, 23, (9, 5, 0), 20_810);
+    let long = |lang: &str| at(lang, long_date_picture(Some(lang)));
+    assert_eq!(long("es-ES"), "23 de diciembre de 2026");
+    assert_eq!(long("es_MX"), "23 de diciembre de 2026");
+    assert_eq!(long("pt-BR"), "23 de dezembro de 2026");
+    assert_eq!(long("fr-FR"), "23 décembre 2026");
+    assert_eq!(long("it"), "23 dicembre 2026");
+    assert_eq!(long("de-DE"), "23. Dezember 2026");
+    assert_eq!(long("en-US"), "December 23, 2026");
+    assert_eq!(at("es", "dddd, d MMM"), "miércoles, 23 dic");
+    assert_eq!(at("fr", "ddd d MMM"), "mer. 23 déc.");
+    assert_eq!(at("it", "dddd d MMM"), "mercoledì 23 dic");
+    assert_eq!((default_date_picture(Some("es")), default_time_picture(Some("ES-ar"))), ("dd/MM/yyyy", "HH:mm"));
+    for (lang, known) in [("es-ES", true), ("PT-br", true), ("de-AT", true), ("ja-JP", false), ("", false), ("espresso", false)] {
+        assert_eq!(has_date_names(lang), known, "{lang}");
+    }
+
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    s.run("insert.dateTime", &json!({"format": "MMMM", "language": "es-ES"})).unwrap();
+    let month = format_date_in("MMMM", Some("es-ES"));
+    assert_eq!(s.doc.plain_text(StoryRef::Body), month);
+    assert_eq!(s.doc.para_at(&Pos::body(0, 0)).unwrap().props_of_char(0).lang.as_deref(), Some("es-ES"), "checked in its language");
+    assert!(matches!(s.run("insert.dateTime", &json!({"language": "ja-JP"})), Err(CmdError::Params(_))));
+}
+
+/// "Page X of Y" in the words of the document's language: the same words given again replace the
+/// numbers there are, as do the English ones, and a person's own sentence around two numbers
+/// stays.
+#[test]
+fn page_numbers_take_the_words_of_another_language() {
+    let footer = |s: &Session| {
+        let id = s.doc.last_section.footers.default.unwrap();
+        s.doc.plain_text(StoryRef::Part(id))
+    };
+    let spanish = json!({"position": "bottom", "format": "x of y", "words": ["Página ", " de "]});
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    s.run("insert.pageNumber", &spanish).unwrap();
+    assert_eq!(footer(&s).trim_end(), "Página 1 de 1");
+    s.run("insert.pageNumber", &json!({"position": "bottom", "format": "x of y", "align": "right", "words": ["Página ", " de "]})).unwrap();
+    assert_eq!(footer(&s).trim_end(), "Página 1 de 1", "replaced, not added to");
+    // The English ones, whoever put them.
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    s.run("insert.pageNumber", &json!({"position": "bottom", "format": "x of y"})).unwrap();
+    assert_eq!(footer(&s).trim_end(), "Page 1 of 1");
+    s.run("insert.pageNumber", &spanish).unwrap();
+    assert_eq!(footer(&s).trim_end(), "Página 1 de 1");
+    // Other words are not the command's: they stay.
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    s.run("insert.pageNumber", &json!({"position": "bottom", "format": "x of y", "words": ["Draft, sheet ", " out of "]})).unwrap();
+    s.run("insert.pageNumber", &spanish).unwrap();
+    assert_eq!(footer(&s).trim_end(), "Draft, sheet 1 out of 1");
+    for words in [json!("Página"), json!(["a"]), json!(["a", 2]), json!(["a\n", "b"]), json!(["x".repeat(65), "b"])] {
+        let bad = s.run("insert.pageNumber", &json!({"position": "bottom", "format": "x of y", "words": words.clone()}));
+        assert!(matches!(bad, Err(CmdError::Params(_))), "{words}");
+    }
+}
+
+/// The date of a cover page is written out as the document's language does.
+#[test]
+fn a_cover_page_has_its_date_in_the_documents_language() {
+    for (lang, sample) in [(Some("es-ES"), " de "), (None, ", ")] {
+        let mut d = wordcraft_doc::Document::new();
+        std::sync::Arc::make_mut(&mut d.styles).default_chr.lang = lang.map(str::to_string);
+        let mut s = Session::new(d);
+        s.run("insert.coverPage", &json!({"title": "Informe"})).unwrap();
+        let text = s.doc.plain_text(StoryRef::Body);
+        let date = format_date_in(long_date_picture(lang), lang);
+        assert!(date.contains(sample) && text.contains(&date), "{date} in {text}");
+    }
+}
+
 /// #1707: Insert ▸ Date & Time and DATE/TIME fields use the local civil date, time and
 /// weekday, not UTC's.
 #[test]
