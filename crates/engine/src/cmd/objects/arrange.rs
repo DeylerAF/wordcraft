@@ -1,4 +1,6 @@
-use super::select::{edit_float, min_size, movable_story, obj_size, select_object, selected_or_text_box, with_obj};
+use super::select::{
+    FIXED_SIZE, edit_float, has_fixed_size, min_size, movable_story, obj_size, select_object, selected_or_text_box, target_objects, with_obj,
+};
 use super::{CmdError, CmdResult, Float, InlineObject, Pos, Selection, Session, StoryRef, Value, Wrap, json, p};
 
 /// Largest object offset or move, points.
@@ -29,6 +31,10 @@ pub(super) fn bounds(s: &mut Session, v: &Value) -> CmdResult {
     let shared = obj.frame().map_or((false, false), |(_, _, f)| (f.rel_w.is_some(), f.rel_h.is_some()));
     let (set_w, set_h) = (p::f32(v, "width").is_some() && shared.0, p::f32(v, "height").is_some() && shared.1);
     if (w, h) != (w0, h0) || set_w || set_h {
+        if has_fixed_size(&obj) {
+            return Err(CmdError::Disabled(FIXED_SIZE.into()));
+        }
+        let theme = s.doc.settings.theme_colors.clone();
         with_obj(s, |o| {
             o.set_size(w, h);
             if let Some(f) = o.float_mut() {
@@ -39,6 +45,9 @@ pub(super) fn bounds(s: &mut Session, v: &Value) -> CmdResult {
                     f.rel_h = None;
                 }
             }
+            // A chart or SmartArt graphic lays itself out again at the new size.
+            crate::cmd::chart::redraw(o, &theme);
+            crate::cmd::smart_art::redraw(o, &theme);
         })?;
     }
     let pos = match (to, in_text) {
@@ -247,6 +256,104 @@ pub(crate) fn shifted_float_offset(s: &mut Session, at: &Pos, page: usize, y: f3
     s.touch();
     let hit = s.layout().object(at, page)?;
     (hit.page == page && hit.origin.y > old_origin + 0.01 && (hit.rect.y - hit.origin.y - offset).abs() < 0.01).then_some(y - hit.origin.y)
+}
+
+/// Orders ([`Float::z`]) that put objects in the sequence of `now`: the order each has (0: none)
+/// and whether it was moved to its place there. The ones that weren't keep theirs wherever that
+/// goes on growing, and those past the last one with an order need none: they stack over it.
+pub(super) fn orders(now: &[(u32, bool)]) -> Vec<u32> {
+    /// What Word leaves between one object and the next.
+    const STEP: u32 = 1024;
+    let Some(last) = now.iter().rposition(|(z, moved)| *moved || *z > 0) else { return vec![0; now.len()] };
+    let mut out = Vec::with_capacity(now.len());
+    let mut top = 0u32;
+    for (i, &(z, moved)) in now.iter().enumerate() {
+        if i > last {
+            out.push(0);
+            continue;
+        }
+        if !moved && z > top {
+            top = z;
+            out.push(z);
+            continue;
+        }
+        // Halfway to the next one that keeps its order, when there is room.
+        let next = now.iter().skip(i).skip(1).find(|(z, moved)| !moved && *z > top).map(|(z, _)| *z);
+        let step = next.map_or(STEP, |n| (n.saturating_sub(top) / 2).clamp(1, STEP));
+        let Some(z) = top.checked_add(step).filter(|z| *z < u32::MAX) else {
+            // No room left under the highest order there is: all of them again, from the bottom.
+            return (1..=u32::MAX).take(now.len()).collect();
+        };
+        top = z;
+        out.push(z);
+    }
+    out
+}
+
+/// Layout › Arrange › Bring to Front, Send to Back, Bring Forward and Send Backward: the selected
+/// floating objects over or under the others of their layer (those behind the text, or those over
+/// it). One step is past the next object on the same page, what is on others being out of sight.
+pub(super) fn order(s: &mut Session, v: &Value) -> CmdResult {
+    let (up, all) = match p::str(v, "to").unwrap_or("front") {
+        "front" => (true, true),
+        "back" => (false, true),
+        "forward" => (true, false),
+        "backward" => (false, false),
+        other => return Err(CmdError::Params(format!("unknown place `{}`", other.chars().take(32).collect::<String>()))),
+    };
+    let targets: Vec<Pos> = target_objects(s, InlineObject::is_floating).into_iter().map(|(pos, _)| pos).collect();
+    let story = targets.first().map(|t| t.story).ok_or_else(|| CmdError::Disabled("select a floating picture or shape first".into()))?;
+    struct Stacked {
+        pos: Pos,
+        z: u32,
+        behind: bool,
+        page: Option<usize>,
+        moved: bool,
+    }
+    let index = s.layout().object_index();
+    let mut stack: Vec<(u64, Stacked)> = Vec::new();
+    for path in s.doc.para_paths(story) {
+        let Some(para) = s.doc.para(story, &path) else { continue };
+        for off in para.object_offsets() {
+            let Some((_, _, float)) = para.object_at(off).and_then(InlineObject::frame).filter(|(_, _, f)| f.wrap != Wrap::Inline) else { continue };
+            let pos = Pos { story, path: path.clone(), off };
+            let page = index.object(&pos, s.page_hint).map(|hit| hit.page);
+            stack.push((float.stack(), Stacked { pos, z: float.z, behind: float.wrap == Wrap::BehindText, page, moved: false }));
+        }
+    }
+    stack.sort_by_key(|(place, _)| *place);
+    let mut stack: Vec<Stacked> = stack.into_iter().map(|(_, o)| o).collect();
+    // Each in its turn, so that they keep their order among them.
+    let mut turns: Vec<Pos> = stack.iter().map(|o| &o.pos).filter(|pos| targets.contains(pos)).cloned().collect();
+    if up != all {
+        turns.reverse();
+    }
+    for pos in &turns {
+        let Some(i) = stack.iter().position(|o| o.pos == *pos) else { continue };
+        let mut object = stack.remove(i);
+        let passes = |o: &Stacked| {
+            // A header's objects are on every page of its section, drawn paragraph by paragraph.
+            let seen_together = if story == StoryRef::Body { o.page == object.page } else { o.pos.path == object.pos.path };
+            o.behind == object.behind && (all || (seen_together && !targets.contains(&o.pos)))
+        };
+        let to = match (up, all) {
+            (true, true) => stack.iter().rposition(passes).map(|k| k + 1),
+            (true, false) => stack.iter().enumerate().skip(i).find(|(_, o)| passes(o)).map(|(k, _)| k + 1),
+            (false, true) => stack.iter().position(passes),
+            (false, false) => stack.iter().enumerate().take(i).rev().find(|(_, o)| passes(o)).map(|(k, _)| k),
+        };
+        let to = to.filter(|k| if up { *k > i } else { *k < i }).unwrap_or(i);
+        object.moved |= to != i;
+        stack.insert(to, object);
+    }
+    let now: Vec<(u32, bool)> = stack.iter().map(|o| (o.z, o.moved)).collect();
+    if now.iter().any(|(_, moved)| *moved) {
+        for (object, z) in stack.iter().zip(orders(&now)).filter(|(o, z)| o.z != *z) {
+            edit_float(s, &object.pos, |f| f.z = z)?;
+        }
+    }
+    let object = targets.first().and_then(|pos| s.doc.para_at(pos)?.object_at(pos.off)).cloned();
+    Ok(json!({"object": serde_json::to_value(object).unwrap_or(Value::Null), "count": targets.len()}))
 }
 
 /// Turn the selected floating object's alignment (left, centred, …) into an offset from its

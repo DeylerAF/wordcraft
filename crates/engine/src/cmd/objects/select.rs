@@ -30,7 +30,6 @@ pub(super) fn has_floating(s: &Session) -> Option<&'static str> {
         return None;
     }
     match selected_or_text_box(s) {
-        Some((_, InlineObject::Graphic { .. })) => Some(FROZEN),
         Some((_, o)) if o.is_floating() => None,
         _ => Some("select a floating picture or shape first"),
     }
@@ -47,42 +46,50 @@ pub(super) fn movable_story(s: &Session, story: StoryRef) -> bool {
     }
 }
 
-/// Charts and diagrams are not written back on save yet, so their size, position and wrapping stay
-/// as imported: they can be selected and deleted, not moved, resized or arranged.
-pub(super) const FROZEN: &str = "charts and diagrams can't be moved or resized yet";
+/// A chart or diagram the app has no model for shows the drawing the file came with, which can't
+/// be laid out at another size: it can be placed in the text, not resized.
+pub(super) const FIXED_SIZE: &str = "this chart or diagram can't be resized";
 
-/// `has_movable` for Size: charts and SmartArt WordCraft can edit are laid out again at their
-/// new size.
-pub(super) fn has_sizable(s: &Session) -> Option<&'static str> {
-    match selected(s) {
-        Some((_, InlineObject::Graphic { graphic, .. })) if graphic.chart.is_some() || graphic.smart_art.is_some() => None,
-        _ => has_movable(s),
-    }
+/// Office turns neither charts nor diagrams.
+pub(super) const UPRIGHT: &str = "charts and diagrams can't be turned";
+
+/// Whether `o` is a chart or diagram that keeps the size it was read with.
+pub(super) fn has_fixed_size(o: &InlineObject) -> bool {
+    matches!(o, InlineObject::Graphic { graphic, .. } if graphic.chart.is_none() && graphic.smart_art.is_none())
 }
 
-/// `has_object` for the geometry commands: a chart or diagram is frozen.
-pub(super) fn has_movable(s: &Session) -> Option<&'static str> {
+/// `has_object` for Size: charts and SmartArt WordCraft can edit are laid out again at their new
+/// size, others can't be.
+pub(super) fn has_sizable(s: &Session) -> Option<&'static str> {
     match selected(s) {
-        Some((_, InlineObject::Graphic { .. })) => Some(FROZEN),
+        Some((_, o)) if has_fixed_size(&o) => Some(FIXED_SIZE),
         _ => has_object(s),
     }
 }
 
-/// Guard returning `None` when at least one selected target (or active text box) is movable.
-pub(super) fn has_any_movable(s: &Session) -> Option<&'static str> {
+/// Guard returning `None` when at least one selected target (or active text box) can be turned.
+pub(super) fn has_any_turnable(s: &Session) -> Option<&'static str> {
     if !target_objects(s, |o| !matches!(o, InlineObject::Graphic { .. }) && o.is_drawing()).is_empty() {
         return None;
     }
-    has_movable(s)
+    match selected(s) {
+        Some((_, InlineObject::Graphic { .. })) => Some(UPRIGHT),
+        _ => has_object(s),
+    }
 }
 
-/// `has_movable` for what places an object in the text (wrapping, position, alignment, Move with
+/// `has_object` for what places an object in the text (wrapping, position, alignment, Move with
 /// Text): not for a member inside a drawing canvas, which the canvas places.
 pub(super) fn has_placeable(s: &Session) -> Option<&'static str> {
     if crate::cmd::canvas::active_member(s).is_some() {
         return Some("a shape inside a drawing canvas is placed by the canvas");
     }
-    has_movable(s)
+    has_object(s)
+}
+
+/// `has_placeable` for the stacking order: what stands in line with the text covers nothing.
+pub(super) fn has_stacked(s: &Session) -> Option<&'static str> {
+    has_placeable(s).or_else(|| has_floating(s))
 }
 
 /// Word's own ink in a group is kept in the form a group member takes; it can't stand on its own
@@ -316,8 +323,8 @@ pub(super) fn with_floats_matching(s: &mut Session, pred: impl Fn(&InlineObject)
     Ok(json!({"object": last, "count": targets.len()}))
 }
 
-/// Mutates `Float` on all selected movable objects (or the active text box).
-pub(super) fn with_movable_floats(s: &mut Session, f: impl Fn(&mut Float)) -> CmdResult {
+/// Mutates `Float` on all selected objects that can be turned (or the active text box).
+pub(super) fn with_turnable_floats(s: &mut Session, f: impl Fn(&mut Float)) -> CmdResult {
     with_floats_matching(s, |o| !matches!(o, InlineObject::Graphic { .. }) && o.is_drawing(), f)
 }
 

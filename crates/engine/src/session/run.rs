@@ -596,6 +596,7 @@ impl Session {
                         | "picture.border"
                         | "arrange.rotate"
                         | "arrange.rotation"
+                        | "arrange.order"
                         | "shape.alignText"
                         | "shape.textDirection"
                 ));

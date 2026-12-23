@@ -11079,8 +11079,10 @@ fn timestamps_come_from_the_clock() {
     assert!(date >= cmd::iso_from_unix_secs(before) && date <= cmd::iso_from_unix_secs(cmd::now_unix()), "{date}");
 }
 
+/// A chart or diagram the app has no model for (a drawing read from the file) goes anywhere in the
+/// text and can be deleted, but keeps its size: there is nothing to draw it again from.
 #[test]
-fn charts_and_diagrams_can_be_selected_and_deleted_but_not_moved() {
+fn charts_and_diagrams_without_a_model_keep_their_size() {
     use std::sync::Arc;
     use wordcraft_doc::para::InlineObject;
     let mut s = s();
@@ -11090,16 +11092,21 @@ fn charts_and_diagrams_can_be_selected_and_deleted_but_not_moved() {
     let end = 7 + wordcraft_doc::para::OBJ.len_utf8();
     run(&mut s, "select.range", json!({"anchor": Pos::body(0, 7), "focus": Pos::body(0, end)}));
     assert!(crate::cmd::objects::object_selection(&s).is_some(), "the chart is selected");
+    let size = |s: &Session| s.doc.para_at(&Pos::body(0, 7)).and_then(|p| p.object_at(7)?.frame().map(|(w, h, _)| (w, h)));
+    for (id, v) in [("arrange.bounds", json!({"width": 50})), ("picture.size", json!({"width": 50})), ("arrange.rotation", json!({"degrees": 90}))] {
+        assert!(s.run(id, &v).is_err(), "{id} must not change a chart");
+    }
     for (id, v) in [
-        ("arrange.bounds", json!({"width": 50})),
-        ("picture.size", json!({"width": 50})),
         ("arrange.wrap", json!({"wrap": "square"})),
         ("arrange.wrapText", json!({"side": "left"})),
         ("arrange.position", json!({"preset": "topLeft"})),
-        ("arrange.align", json!({"value": "left"})),
+        ("arrange.bounds", json!({"page": 0, "x": 90, "y": 120})),
+        ("arrange.order", json!({"to": "back"})),
         ("arrange.bringForward", json!({})),
+        ("arrange.wrap", json!({"wrap": "inline"})),
     ] {
-        assert!(s.run(id, &v).is_err(), "{id} must not change a chart");
+        run(&mut s, id, v);
+        assert_eq!(size(&s), Some((200.0, 100.0)), "{id}");
     }
     run(&mut s, "text.delete", json!({}));
     assert!(s.doc.para_at(&Pos::body(0, 0)).is_some_and(|p| p.objects.is_empty()), "the chart is deleted");

@@ -1,5 +1,5 @@
 use super::arrange::{MAX_OFFSET, move_object, unalign};
-use super::select::{FROZEN, INK_GROUP, holds_ink, min_size, movable_story, object_ref, object_selection, picked_objects, selected, shown_members};
+use super::select::{INK_GROUP, holds_ink, min_size, movable_story, object_ref, object_selection, picked_objects, selected, shown_members};
 use super::{CmdError, CmdResult, Float, InlineObject, Pos, Selection, Session, Spin, Value, Wrap, json, sel_result};
 
 /// Add objects to the selection (Shift+click): the first one is selected if no object is yet;
@@ -60,7 +60,7 @@ pub(super) fn group(s: &mut Session, _: &Value) -> CmdResult {
         }
         let obj = s.doc.para_at(pos).and_then(|p| p.object_at(pos.off)).cloned().ok_or_else(|| CmdError::Failed("object vanished".into()))?;
         if matches!(obj, InlineObject::Graphic { .. }) {
-            return Err(CmdError::Disabled(FROZEN.into()));
+            return Err(CmdError::Disabled("charts and diagrams can't be grouped yet".into()));
         }
         if obj.is_canvas() {
             return Err(CmdError::Disabled("a drawing canvas can't be grouped".into()));

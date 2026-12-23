@@ -1,13 +1,11 @@
-use super::arrange::{MAX_OFFSET, bounds, copy_to, move_with_text, unalign};
+use super::arrange::{MAX_OFFSET, bounds, copy_to, move_with_text, order, unalign};
 use super::embedded::{has_embedded_file, save_embedded};
 use super::group::{add_object, group, ungroup};
-use super::picture::{
-    adjust, adjust_media, clear_lum, crop, each_picture, original_media, recolor, relook, remove_background, reset, shape_size, size,
-};
+use super::picture::{PictureLight, adjust, clear_lum, crop, each_picture, relook, remove_background, reset, shape_size, size};
 use super::select::{
-    all_objects, alt_text, can_group, edit_obj, has_any_movable, has_any_picture, has_any_shape, has_floating, has_group, has_movable, has_object,
-    has_picture, has_placeable, has_shape, has_shape_or_canvas, has_sizable, is_shape_or_canvas, obj_size, objects_list, selected_or_text_box,
-    target_objects, with_float, with_floats_matching, with_movable_floats, with_obj,
+    all_objects, alt_text, can_group, edit_obj, has_any_picture, has_any_shape, has_any_turnable, has_floating, has_group, has_object, has_picture,
+    has_placeable, has_shape, has_shape_or_canvas, has_sizable, has_stacked, is_shape_or_canvas, obj_size, objects_list, selected_or_text_box,
+    target_objects, with_float, with_floats_matching, with_obj, with_turnable_floats,
 };
 use super::shape::{NO_TEXT_BOX, can_link, has_text_box, link_text_box, set_text_body, shape_effects, text_box_target};
 use super::{CmdError, CommandSpec, InlineObject, Pos, Rgb, Selection, Spin, TextVert, VAlign, Wrap, WrapText, json, p, sel_result};
@@ -66,29 +64,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .when(has_embedded_file),
         CommandSpec::new("picture.corrections", "Corrections", "Picture Format › Adjust", |s, v| {
             each_picture(s, |s| {
-                let b = p::f32(v, "brightness").unwrap_or(0.0).clamp(-100.0, 100.0);
-                let c = p::f32(v, "contrast").unwrap_or(0.0).clamp(-100.0, 100.0);
-                let sharpen = p::f32(v, "sharpen").unwrap_or(0.0).clamp(-100.0, 100.0);
-                // Absolute from the original (like transparency): re-setting all three to 0
-                // restores the original pixels instead of stacking on the last pass.
-                // The file's own brightness and contrast (`fx`) are replaced, not stacked on.
-                let base = original_media(s)?;
-                adjust_media(s, &base, clear_lum, move |img| {
-                    let mut img = img;
-                    if b != 0.0 {
-                        img = image::DynamicImage::ImageRgba8(image::imageops::colorops::brighten(&img, (b * 2.55) as i32));
-                    }
-                    if c != 0.0 {
-                        img = image::DynamicImage::ImageRgba8(image::imageops::colorops::contrast(&img, c));
-                    }
-                    if sharpen > 0.0 {
-                        img = img.unsharpen(1.0 + sharpen / 50.0, 2);
-                    } else if sharpen < 0.0 && (-sharpen / 25.0).is_normal() {
-                        // `blur` asserts on a subnormal width.
-                        img = img.blur(-sharpen / 25.0);
-                    }
-                    Ok(img)
-                })
+                let value = |k: &str| p::f32(v, k).unwrap_or(0.0).clamp(-100.0, 100.0);
+                let light = PictureLight { brightness: value("brightness"), contrast: value("contrast"), sharpen: value("sharpen") };
+                // Absolute (like transparency): all three at 0 give the picture's own light back
+                // instead of stacking on the last pass. The file's own brightness and contrast
+                // (`fx`) are replaced, not stacked on.
+                relook(s, clear_lum, move |l| l.light = light)
             })
         })
         .params(r#"{"brightness"?: -100..100, "contrast"?: -100..100, "sharpen"?: -100..100}"#)
@@ -96,13 +77,13 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("picture.color", "Color", "Picture Format › Adjust", |s, v| {
             each_picture(s, |s| {
                 let mode = p::str(v, "mode").unwrap_or("grayscale").to_string();
-                let sat = p::f32(v, "saturation").unwrap_or(100.0);
-                // Absolute from the original (like transparency): saturation 100 restores it.
+                let sat = p::f32(v, "saturation").unwrap_or(100.0).clamp(0.0, 400.0);
+                // Absolute (like transparency): saturation 100 gives the picture's own colours back.
                 // Color and Corrections are independent, as in Word: only Washout, which Word stores
                 // as brightness and contrast (`a:lum`), replaces the file's own (`fx`).
-                let base = original_media(s)?;
                 let fx: fn(&mut PicFx) = if mode == "washout" { clear_lum } else { |_| {} };
-                adjust_media(s, &base, fx, move |img| Ok(recolor(img, &mode, sat)))
+                let own = sat == 100.0 && !matches!(mode.as_str(), "grayscale" | "sepia" | "washout" | "blackAndWhite" | "tint");
+                relook(s, fx, move |l| l.color = (!own).then_some((mode, sat)))
             })
         })
         .params(r#"{"mode": "grayscale|sepia|washout|blackAndWhite|saturation|tint", "saturation"?: 0..400}"#)
@@ -127,7 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             each_picture(s, |s| {
                 // One effect at a time, as in Word: a second one replaces the first (#2052).
                 let e = p::str(v, "effect").unwrap_or("blur").to_string();
-                relook(s, move |l| l.effect = (e != "none").then_some(e))
+                relook(s, |_| {}, move |l| l.effect = (e != "none").then_some(e))
             })
         })
         .params(r#"{"effect": "blur|sharpen|invert|posterize|pixelate|none"} (replaces the picture's effect)"#)
@@ -135,21 +116,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("picture.transparency", "Transparency", "Picture Format › Adjust", |s, v| {
             each_picture(s, |s| {
                 let t = p::f32(v, "percent").unwrap_or(50.0).clamp(0.0, 100.0);
-                // Absolute, not compounding: 0% is always the original pixels fully opaque.
-                // The base is the pre-edit original (kept for Reset Picture), so dragging a
+                // Absolute, not compounding: 0% is always the picture's own opacity, so dragging a
                 // slider back and forth never fades what a previous pass already faded.
-                // (Combining with other pixel edits then re-setting transparency drops those
-                // edits; a full live-effect stack is future work.)
                 // The file's own transparency (`fx`, `a:alphaModFix`) is replaced too: it's baked
                 // into the pixels from here on.
-                let base = original_media(s)?;
-                adjust_media(s, &base, |fx: &mut PicFx| fx.transparency = 0, move |img| {
-                    let mut rgba = img.to_rgba8();
-                    for px in rgba.pixels_mut() {
-                        px.0[3] = (px.0[3] as f32 * (1.0 - t / 100.0)) as u8;
-                    }
-                    Ok(image::DynamicImage::ImageRgba8(rgba))
-                })
+                relook(s, |fx: &mut PicFx| fx.transparency = 0, move |l| l.transparency = t)
             })
         })
         .params(r#"{"percent": 0..100}"#)
@@ -208,23 +179,23 @@ pub fn specs() -> Vec<CommandSpec> {
             each_picture(s, |s| {
                 // A style replaces the picture's style and border, as Word's gallery does (#2052).
                 let style = p::str(v, "style").unwrap_or("simpleFrame").to_string();
-                relook(s, move |l| {
-                    l.style = Some(style);
+                relook(s, |_| {}, move |l| {
+                    l.style = (style != "none").then_some(style);
                     l.border = None;
                 })
             })
         })
-        .params(r#"{"style": "simpleFrame|thickFrame|rounded|softEdge|shadow"} (replaces the picture's style and border)"#)
+        .params(r#"{"style": "simpleFrame|thickFrame|rounded|softEdge|shadow|none"} (replaces the picture's style and border)"#)
         .when(has_any_picture),
         CommandSpec::new("picture.border", "Picture Border", "Picture Format › Picture Styles", |s, v| {
             each_picture(s, |s| {
                 let c = p::str(v, "color").and_then(Rgb::parse).unwrap_or(Rgb::BLACK);
-                let w = p::u64(v, "width").unwrap_or(4).clamp(1, 200) as u32;
+                let w = p::u64(v, "width").unwrap_or(4).min(200) as u32;
                 // Replaces the picture's border, keeping its style (#2052).
-                relook(s, move |l| l.border = Some((c, w)))
+                relook(s, |_| {}, move |l| l.border = (w > 0).then_some((c, w)))
             })
         })
-        .params(r#"{"color"?: "RRGGBB", "width"?: px} (replaces the picture's border)"#)
+        .params(r#"{"color"?: "RRGGBB", "width"?: px (0: none)} (replaces the picture's border)"#)
         .when(has_any_picture),
         CommandSpec::new("arrange.rotate", "Rotate", "Layout › Arrange", |s, v| {
             // Turns and flips are the object's angle and mirroring (DrawingML `a:xfrm`): the
@@ -237,15 +208,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 "right" => Spin::new(90.0, false, false),
                 other => return Err(CmdError::Params(format!("unknown direction `{other}`"))),
             };
-            with_movable_floats(s, |f| f.set_spin(f.spin().within(by)))
+            with_turnable_floats(s, |f| f.set_spin(f.spin().within(by)))
         })
         .params(r#"{"direction": "right|left|flipVertical|flipHorizontal"}  (turns 90° or mirrors the selected picture, shape or text box; its pixels are kept)"#)
-        .when(has_any_movable),
+        .when(has_any_turnable),
         CommandSpec::new("arrange.rotation", "Rotation", "Layout › Arrange", |s, v| {
             run_rotation(s, v, |o| !matches!(o, InlineObject::Graphic { .. }) && o.is_drawing())
         })
         .params(r#"{"degrees": number, "flipH"?: bool, "flipV"?: bool}  (the exact angle, clockwise, of the selected picture, shape or text box; normalised to 0–360)"#)
-        .when(has_any_movable),
+        .when(has_any_turnable),
         CommandSpec::new("arrange.wrap", "Wrap Text", "Layout › Arrange", |s, v| {
             let wrap: Wrap = serde_json::from_value(v.get("wrap").cloned().unwrap_or(json!("square"))).map_err(|e| CmdError::Params(e.to_string()))?;
             with_float(s, |f| f.wrap = wrap)
@@ -285,6 +256,9 @@ pub fn specs() -> Vec<CommandSpec> {
         .when(has_placeable),
         CommandSpec::new("arrange.bringForward", "Bring Forward", "Layout › Arrange", |s, _| with_float(s, |f| f.wrap = Wrap::InFrontOfText)).when(has_placeable),
         CommandSpec::new("arrange.sendBackward", "Send Backward", "Layout › Arrange", |s, _| with_float(s, |f| f.wrap = Wrap::BehindText)).when(has_placeable),
+        CommandSpec::new("arrange.order", "Order", "Layout › Arrange", order)
+            .params(r#"{"to"?: "front|back|forward|backward"}  (default front: over the other objects of its layer, those behind the text or those over it; forward and backward: past the next one on its page)"#)
+            .when(has_stacked),
         CommandSpec::new("arrange.align", "Align", "Layout › Arrange", |s, v| {
             let h = p::str(v, "value").unwrap_or("center").to_string();
             let tw = target_sect(s).text_width();
@@ -307,7 +281,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("arrange.selectionPane", "Selection Pane", "Layout › Arrange", objects_list).pure(),
         CommandSpec::new("arrange.bounds", "Move or Resize", "Layout › Arrange", bounds)
             .params(r#"{"width"?: pt, "height"?: pt, "x"?: pt, "y"?: pt, "page"?: n, "to"?: Pos}  (x/y: the top-left on page `page` (0-based, default its page); moving an inline object by x/y floats it. to: an In Line with Text object moves to that text position and stays inline, as a drag does)"#)
-            .when(has_movable),
+            .when(has_object),
         CommandSpec::new("arrange.copyTo", "Copy to", "Layout › Arrange", copy_to)
             .params(r#"{"x": pt, "y": pt, "page"?: n} | {"to": Pos}  (Ctrl+drag: a copy of the selected object lands with its top-left there, or an In Line with Text one at the text position `to`, and is selected; the original and the clipboard stay as they were)"#)
             .when(has_placeable),

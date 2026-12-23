@@ -244,18 +244,16 @@ pub(super) fn each_picture(s: &mut Session, run: impl Fn(&mut Session) -> CmdRes
     out
 }
 
-/// Apply an image operation to the selected picture's bitmap (stored as a new PNG).
+/// Apply an image operation to the selected picture's bitmap (stored as a new PNG). What the
+/// other commands drew on it ([`PictureLook`]) is drawn again over the result, so taking the
+/// background away from a brightened picture leaves it bright, and its light still editable.
 pub(super) fn adjust(s: &mut Session, f: impl Fn(image::DynamicImage) -> Result<image::DynamicImage, CmdError>) -> CmdResult {
-    let (_, o) = selected(s).ok_or_else(|| CmdError::Disabled("no picture".into()))?;
-    let InlineObject::Image { media, .. } = o else { return Err(CmdError::Disabled("not a picture".into())) };
-    adjust_media(s, &media, |_| {}, f)
-}
-
-/// The selected picture's pre-edit media key (itself when never edited).
-pub(super) fn original_media(s: &Session) -> Result<String, CmdError> {
-    let (_, o) = selected(s).ok_or_else(|| CmdError::Disabled("no picture".into()))?;
-    let InlineObject::Image { media, .. } = o else { return Err(CmdError::Disabled("not a picture".into())) };
-    Ok(s.originals.get(&media).cloned().unwrap_or(media))
+    let look = current_look(s)?;
+    if look.is_plain() {
+        return adjust_media(s, &look.base, |_| {}, f);
+    }
+    let base = derived(s, &look.base, f)?;
+    draw_look(s, PictureLook { base, ..look }, |_| {})
 }
 
 /// Drops brightness and contrast read from the file: an edit baked them from the original.
@@ -264,17 +262,28 @@ pub(super) fn clear_lum(fx: &mut PicFx) {
     fx.contrast = 0;
 }
 
-/// Like [`adjust`], but decodes `base` (a media key, usually the pre-edit original) instead
-/// of the picture's current bitmap. The result still chains onto the originals map, so Reset
-/// Picture keeps working.
+/// Like [`adjust`], but decodes `base` (a media key, usually the bitmap under a picture's look)
+/// instead of the picture's current bitmap.
 /// `fx` changes the picture's brightness, contrast and transparency from the file (see
 /// [`PicFx`]) for an edit that bakes its own.
-pub(super) fn adjust_media(
+fn adjust_media(
     s: &mut Session,
     base: &str,
     fx: impl Fn(&mut PicFx),
     f: impl Fn(image::DynamicImage) -> Result<image::DynamicImage, CmdError>,
 ) -> CmdResult {
+    let key = derived(s, base, f)?;
+    with_obj(s, |o| {
+        if let InlineObject::Image { media, fx: pic_fx, .. } = o {
+            *media = key.clone();
+            fx(pic_fx);
+        }
+    })
+}
+
+/// The bitmap `f` makes of the one stored as `base`, stored as a new PNG: its media key. It
+/// chains onto the originals map, so Reset Picture keeps working.
+fn derived(s: &mut Session, base: &str, f: impl Fn(image::DynamicImage) -> Result<image::DynamicImage, CmdError>) -> Result<String, CmdError> {
     let bytes = s.doc.media.get(base).cloned().ok_or_else(|| CmdError::Failed("picture data missing".into()))?;
     // Within the budget pictures are drawn within, checked from the header first (#3644, #3647).
     let img = wordcraft_geom::picture::decode(&bytes, wordcraft_geom::MAX_DECODED_BYTES).map_err(|e| match e {
@@ -297,12 +306,7 @@ pub(super) fn adjust_media(
         .or_else(|| cur.as_ref().and_then(|m| s.originals.get(m).cloned()))
         .unwrap_or_else(|| cur.clone().unwrap_or_else(|| key.clone()));
     s.originals.entry(key.clone()).or_insert(orig);
-    with_obj(s, |o| {
-        if let InlineObject::Image { media, fx: pic_fx, .. } = o {
-            *media = key.clone();
-            fx(pic_fx);
-        }
-    })
+    Ok(key)
 }
 
 fn too_large() -> CmdError {
@@ -324,15 +328,30 @@ pub(super) fn grown(w: u32, h: u32, pad: u32) -> Option<(u32, u32)> {
     Some((w.checked_add(twice)?, h.checked_add(twice)?))
 }
 
-/// What Artistic Effects, Picture Styles and Picture Border drew on a picture's bitmap: the
-/// bitmap they started from and the effect, style and border on it, so the next one draws again
-/// from that bitmap instead of over the last result. Picking a second style replaces the first,
-/// as in Word, instead of framing the frame (#2052). Kept in [`Session::picture_looks`] under the
+/// Corrections of a picture's light, each from −100 to 100 and 0 when it is as it was; a negative
+/// `sharpen` softens.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PictureLight {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub sharpen: f32,
+}
+
+/// What Corrections, Color, Transparency, Artistic Effects, Picture Styles and Picture Border
+/// drew on a picture's bitmap: the bitmap they started from and each of them, so the next one
+/// draws all again from that bitmap instead of over the last result. A second style replaces the
+/// first, as in Word, instead of framing the frame (#2052), and a new brightness keeps the
+/// colours and the transparency the picture has. Kept in [`Session::picture_looks`] under the
 /// media key of the drawn bitmap.
 #[derive(Clone, Debug, Default)]
 pub struct PictureLook {
     /// The media key of the bitmap before any of them.
     pub base: String,
+    pub light: PictureLight,
+    /// The colours: `picture.color`'s mode and, for `saturation`, how much is left in percent.
+    pub color: Option<(String, f32)>,
+    /// Percent; 0 when it is as opaque as it was.
+    pub transparency: f32,
     pub effect: Option<String>,
     pub style: Option<String>,
     pub border: Option<(Rgb, u32)>,
@@ -341,55 +360,108 @@ pub struct PictureLook {
     pub drawn: std::sync::Arc<Vec<u8>>,
 }
 
-/// Change the selected picture's effect, style or border and draw it again from the bitmap
-/// under them (effect, then style, then border).
-pub(super) fn relook(s: &mut Session, change: impl FnOnce(&mut PictureLook)) -> CmdResult {
+impl PictureLook {
+    /// Nothing is drawn on the bitmap.
+    pub fn is_plain(&self) -> bool {
+        self.light == PictureLight::default()
+            && self.color.is_none()
+            && self.transparency == 0.0
+            && self.effect.is_none()
+            && self.style.is_none()
+            && self.border.is_none()
+    }
+}
+
+/// What is drawn on the picture showing `media`: a look over `media` itself when nothing is.
+pub fn picture_look(s: &Session, media: &str) -> PictureLook {
+    let cur = s.doc.media.get(media);
+    s.picture_looks
+        .get(media)
+        .filter(|l| cur.is_some_and(|c| std::sync::Arc::ptr_eq(c, &l.drawn)) && s.doc.media.contains_key(&l.base))
+        .cloned()
+        .unwrap_or_else(|| PictureLook { base: media.to_string(), ..Default::default() })
+}
+
+/// [`picture_look`] of the selected picture.
+fn current_look(s: &Session) -> Result<PictureLook, CmdError> {
     let (_, o) = selected(s).ok_or_else(|| CmdError::Disabled("no picture".into()))?;
     let InlineObject::Image { media, .. } = o else { return Err(CmdError::Disabled("not a picture".into())) };
-    let cur = s.doc.media.get(&media).cloned();
-    let mut look = s
-        .picture_looks
-        .get(&media)
-        .filter(|l| cur.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(c, &l.drawn)) && s.doc.media.contains_key(&l.base))
-        .cloned()
-        .unwrap_or_else(|| PictureLook { base: media.clone(), ..Default::default() });
+    Ok(picture_look(s, &media))
+}
+
+/// Change what is drawn on the selected picture and draw it again from the bitmap under it.
+/// `fx` changes the brightness, contrast and transparency the file gives it, for a command that
+/// takes their place.
+pub(super) fn relook(s: &mut Session, fx: impl Fn(&mut PicFx), change: impl FnOnce(&mut PictureLook)) -> CmdResult {
+    let mut look = current_look(s)?;
     change(&mut look);
-    if look.effect.is_none() && look.style.is_none() && look.border.is_none() {
+    draw_look(s, look, fx)
+}
+
+/// Draw `look` on the selected picture: its light, colours and transparency, then its effect,
+/// style and border.
+fn draw_look(s: &mut Session, look: PictureLook, fx: impl Fn(&mut PicFx)) -> CmdResult {
+    if look.is_plain() {
         // Nothing left on it: the bitmap as it was.
-        let base = look.base.clone();
         return with_obj(s, |o| {
-            if let InlineObject::Image { media, .. } = o {
-                *media = base.clone();
+            if let InlineObject::Image { media, fx: pic_fx, .. } = o {
+                *media = look.base.clone();
+                fx(pic_fx);
             }
         });
     }
     let l = look.clone();
-    // Styles, borders and effects leave the file's brightness, contrast and transparency alone.
-    let out = adjust_media(
-        s,
-        &look.base,
-        |_| {},
-        move |img| {
-            let mut img = match &l.effect {
-                Some(e) => artistic_effect(img, e),
-                None => img,
-            };
-            let border = l.border.map(|(c, w)| ([c.0, c.1, c.2, 255], w));
-            if let Some(st) = &l.style {
-                img = picture_style(img, st, border.map(|(c, _)| c))?;
-            }
-            if let Some((c, w)) = border {
-                img = frame(img, w, c)?;
-            }
-            Ok(img)
-        },
-    )?;
+    let out = adjust_media(s, &look.base, fx, move |img| {
+        let mut img = lit(img, l.light);
+        if let Some((mode, saturation)) = &l.color {
+            img = recolor(img, mode, *saturation);
+        }
+        if l.transparency > 0.0 {
+            img = faded(img, l.transparency);
+        }
+        if let Some(e) = &l.effect {
+            img = artistic_effect(img, e);
+        }
+        let border = l.border.map(|(c, w)| ([c.0, c.1, c.2, 255], w));
+        if let Some(st) = &l.style {
+            img = picture_style(img, st, border.map(|(c, _)| c))?;
+        }
+        if let Some((c, w)) = border {
+            img = frame(img, w, c)?;
+        }
+        Ok(img)
+    })?;
     if let Some((_, InlineObject::Image { media, .. })) = selected(s)
         && let Some(drawn) = s.doc.media.get(&media).cloned()
     {
         s.picture_looks.insert(media, PictureLook { drawn, ..look });
     }
     Ok(out)
+}
+
+fn lit(mut img: image::DynamicImage, light: PictureLight) -> image::DynamicImage {
+    if light.brightness != 0.0 {
+        img = image::DynamicImage::ImageRgba8(image::imageops::colorops::brighten(&img, (light.brightness * 2.55) as i32));
+    }
+    if light.contrast != 0.0 {
+        img = image::DynamicImage::ImageRgba8(image::imageops::colorops::contrast(&img, light.contrast));
+    }
+    if light.sharpen > 0.0 {
+        img = img.unsharpen(1.0 + light.sharpen / 50.0, 2);
+    } else if light.sharpen < 0.0 && (-light.sharpen / 25.0).is_normal() {
+        // `blur` asserts on a subnormal width.
+        img = img.blur(-light.sharpen / 25.0);
+    }
+    img
+}
+
+/// `img` with `percent` of its opacity taken away.
+fn faded(img: image::DynamicImage, percent: f32) -> image::DynamicImage {
+    let mut rgba = img.to_rgba8();
+    for px in rgba.pixels_mut() {
+        px.0[3] = (px.0[3] as f32 * (1.0 - percent / 100.0)) as u8;
+    }
+    image::DynamicImage::ImageRgba8(rgba)
 }
 
 fn artistic_effect(img: image::DynamicImage, effect: &str) -> image::DynamicImage {
@@ -437,7 +509,7 @@ pub(super) fn reset(s: &mut Session, _: &Value) -> CmdResult {
     })
 }
 
-pub(super) fn recolor(img: image::DynamicImage, mode: &str, sat: f32) -> image::DynamicImage {
+fn recolor(img: image::DynamicImage, mode: &str, sat: f32) -> image::DynamicImage {
     let mut rgba = img.to_rgba8();
     for px in rgba.pixels_mut() {
         let [r, g, b, a] = px.0;

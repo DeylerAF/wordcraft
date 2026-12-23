@@ -12128,6 +12128,32 @@ fn floats_are_drawn_in_their_stacking_order() {
     assert_eq!(xs, [200.0, 100.0, 300.0], "no order after ordered ones: drawn last");
 }
 
+/// The same for objects of different paragraphs, over the text and behind it: the stack is the
+/// page's, not each paragraph's. Reading order stays the paragraphs'.
+#[test]
+fn floats_of_different_paragraphs_are_drawn_in_their_stacking_order() {
+    use wordcraft_doc::para::{Float, Wrap};
+    for wrap in [Wrap::InFrontOfText, Wrap::BehindText] {
+        let mut d = Document::from_text("One\nTwo\nThree\nFour");
+        for (block, (x, z)) in [(100.0, 30), (200.0, 0), (300.0, 10), (400.0, 20)].into_iter().enumerate() {
+            let shape = rect_shape(50.0, 50.0, Float { z, wrap, ..page_float(x, 100.0) });
+            d.insert_object(&Pos::body(block, 0), shape, &Default::default()).unwrap();
+        }
+        let l = lay(&d);
+        let page = &l.pages[0];
+        let xs: Vec<f32> = shapes(&page.items).iter().map(|r| r.x).collect();
+        assert_eq!(xs, [300.0, 400.0, 100.0, 200.0], "{wrap:?}: lowest first, no order over them all");
+        // Each item says where it was in the paragraphs' order: the same items, each once.
+        let mut reading = page.reading.clone();
+        reading.sort_unstable();
+        assert_eq!(reading, (0..page.items.len()).collect::<Vec<_>>(), "{wrap:?}");
+        // The text is over the ones behind it and under the others.
+        let text = page.items.iter().position(|i| matches!(i, Placed::Lines { .. })).unwrap();
+        let first = page.items.iter().position(|i| matches!(i, Placed::Shape { .. })).unwrap();
+        assert_eq!(first < text, wrap == Wrap::BehindText, "{wrap:?}");
+    }
+}
+
 #[test]
 fn floats_in_headers_and_table_cells_are_drawn() {
     crate::test_fonts();

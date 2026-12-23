@@ -850,20 +850,54 @@ pub(crate) struct ObjectPlacement<'a> {
     pub depth: usize,
 }
 
+/// The items of the objects of one layer (behind the text, or over it), each object's together,
+/// lowest first, and in the same order each object's place in the layer ([`Float::stack`] behind
+/// the text, [`over_text`] over it) with how many items it has.
+#[derive(Default)]
+pub(crate) struct Layer {
+    pub items: Vec<Placed>,
+    pub order: Vec<(u64, usize)>,
+}
+
+impl Layer {
+    /// The layer of `objects`: each one's place and items, lowest first and as given when equal.
+    fn of(mut objects: Vec<(u64, Vec<Placed>)>) -> Layer {
+        objects.sort_by_key(|(z, _)| *z);
+        let mut layer = Layer::default();
+        for (z, items) in objects {
+            if !items.is_empty() {
+                layer.order.push((z, items.len()));
+                layer.items.extend(items);
+            }
+        }
+        layer
+    }
+}
+
+/// The place of an object among those drawn over the text: the floating ones as they stack, over
+/// the ones in line with the text. Of an object behind the text only its area is there (what a
+/// click finds): under all of them, so what covers it is found first.
+fn over_text(float: &Float) -> u64 {
+    const IN_LINE: u64 = 1 << 33;
+    match float.wrap {
+        Wrap::BehindText => float.stack(),
+        Wrap::Inline => IN_LINE,
+        _ => IN_LINE.saturating_add(1).saturating_add(float.stack()),
+    }
+}
+
 /// The pictures, shapes and text boxes in lines `l0..l1` of paragraph `p` (story `story`, at
 /// `path`), whose lines start at (x, y): floating ones drawn, every one's area (hit testing,
 /// selection) and text boxes' text. Floating rects come from `floats` (by object index) or are
 /// worked out from `at`. Returns what goes behind the text, and what goes in front.
-pub(crate) fn place_objects(ctx: &mut Ctx, req: &ObjectPlacement) -> (Vec<Placed>, Vec<Placed>) {
+pub(crate) fn place_objects(ctx: &mut Ctx, req: &ObjectPlacement) -> (Layer, Layer) {
     let ObjectPlacement { story, path, p, pl, lines: (l0, l1), origin: (x, y), at, floats, depth } = *req;
-    // Each object's items (behind the text, in front), with its stacking order: drawn lowest
-    // first once all are placed, as Word stacks floating objects by `relativeHeight`, not by
-    // their order in the paragraph. Inline objects and objects without one keep their order.
-    let mut stack: Vec<(u32, Vec<Placed>, Vec<Placed>)> = Vec::new();
-    // The highest order so far: an object without one (inserted here) stacks above the objects
-    // before it, as the writer gives it the next order up on save.
-    let mut z_top = 0u32;
-    let Some(fl) = pl.lines.get(l0) else { return (Vec::new(), Vec::new()) };
+    // Each object's items behind the text and in front of it, with its stacking order: drawn
+    // lowest first once all are placed, as Word stacks floating objects by `relativeHeight`, not
+    // by their order in the paragraph. Objects without an order keep the paragraph's, over those
+    // with one, as the writer gives them the next orders up on save.
+    let (mut under, mut over): (Vec<(u64, Vec<Placed>)>, Vec<(u64, Vec<Placed>)>) = Default::default();
+    let Some(fl) = pl.lines.get(l0) else { return Default::default() };
     // Objects left out of the layout (hidden, or deleted in the final text) aren't placed.
     let left_out = left_out_objects(ctx.doc, p, at.table_chr, ctx.opts.show_hidden, ctx.hide_deleted);
     // The paragraph's first piece draws its floating objects, whichever of its lines holds the
@@ -987,23 +1021,11 @@ pub(crate) fn place_objects(ctx: &mut Ctx, req: &ObjectPlacement) -> (Vec<Placed
                 }
                 continue;
             }
-            let z = if floating && float.z > 0 {
-                z_top = z_top.max(float.z);
-                float.z
-            } else {
-                z_top
-            };
-            stack.push((z, behind, front));
+            under.push((float.stack(), behind));
+            over.push((over_text(float), front));
         }
     }
-    // Stable: equal orders (none given) keep the paragraph's order.
-    stack.sort_by_key(|(z, _, _)| *z);
-    let (mut behind, mut front) = (Vec::new(), Vec::new());
-    for (_, b, f) in stack {
-        behind.extend(b);
-        front.extend(f);
-    }
-    (behind, front)
+    (Layer::of(under), Layer::of(over))
 }
 
 /// The wrap areas for a paragraph laid out against `rel` (relative to its top) whose lines from the

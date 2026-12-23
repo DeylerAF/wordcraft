@@ -841,7 +841,8 @@ fn a_tiny_sharpen_value_does_not_panic() {
 
 /// Transparency is absolute from the original pixels: 80% then 0% is opaque again
 /// (it used to stay faded), and repeating a value is idempotent. Corrections and color
-/// re-set the same way: brightness 0 and saturation 100 restore the original.
+/// re-set the same way, each leaving the others as they are: brightness 0 and saturation 100
+/// give back the picture as transparent as it was.
 #[test]
 fn transparency_is_absolute_from_the_original() {
     let mut s = Session::new(wordcraft_doc::Document::new());
@@ -866,16 +867,14 @@ fn transparency_is_absolute_from_the_original() {
     s.run("picture.transparency", &json!({"percent": 50})).unwrap();
     assert_eq!(rgba(&s), once, "repeating is idempotent");
     s.run("picture.corrections", &json!({"brightness": 20})).unwrap();
-    assert_ne!(rgba(&s), orig);
+    assert_ne!(rgba(&s), once);
+    assert!(alpha(&s).iter().all(|&a| a == 127), "a brighter picture stays as transparent");
     s.run("picture.corrections", &json!({"brightness": 0})).unwrap();
-    assert_eq!(rgba(&s), orig, "brightness 0 restores the original");
+    assert_eq!(rgba(&s), once, "brightness 0 gives the light back");
     s.run("picture.color", &json!({"mode": "saturation", "saturation": 0})).unwrap();
     assert!(rgba(&s).iter().all(|p| p[0] == p[1] && p[1] == p[2]), "grayscale");
     s.run("picture.color", &json!({"mode": "saturation", "saturation": 100})).unwrap();
-    assert!(
-        rgba(&s).iter().zip(orig.iter()).all(|(a, b)| a.iter().zip(b.iter()).all(|(x, y)| (*x as i16 - *y as i16).abs() <= 2)),
-        "saturation 100 restores within float rounding"
-    );
+    assert_eq!(rgba(&s), once, "saturation 100 gives the colours back");
     s.run("picture.reset", &json!({})).unwrap();
     assert_eq!(rgba(&s), orig, "reset still finds the original");
 }
@@ -924,6 +923,7 @@ fn picture_edits_replace_the_file_corrections() {
     s.run("picture.color", &json!({"mode": "washout"})).unwrap();
     assert_eq!(state(&s).1, PicFx::default());
     // Corrections bake from the original and replace the file's lum.
+    s.run("picture.color", &json!({"mode": "saturation", "saturation": 100})).unwrap();
     set_fx(&mut s, imported);
     s.run("picture.corrections", &json!({"brightness": 0})).unwrap();
     let (_, fx, px) = state(&s);
@@ -1033,6 +1033,205 @@ fn picture_styles_borders_and_effects_replace_the_last_one() {
     s.run("picture.border", &json!({"width": 2})).unwrap();
     let (w, h) = bitmap(&s).dimensions();
     assert_eq!((w, h), (84, 44), "the effect and a 2 px border, no thick frame from before the undo");
+}
+
+/// What is done to a picture adds up: its light, colours and transparency stay when another of
+/// them, an effect, a style or a border is set, whatever comes first, and each is read back from
+/// `picture_look`. Taking one away leaves the others.
+#[test]
+fn changes_of_a_picture_add_up() {
+    let picture = || {
+        let mut s = Session::new(wordcraft_doc::Document::new());
+        s.run("insert.picture", &json!({"data": super::super::insert::base64_encode(&png(80, 40))})).unwrap();
+        s
+    };
+    let shown = |s: &Session| {
+        let (_, o) = selected(s).unwrap();
+        let InlineObject::Image { media, .. } = o else { panic!("a picture") };
+        let bytes = s.doc.media.get(&media).cloned().unwrap();
+        (picture_look(s, &media), wordcraft_geom::picture::decode_memory(&bytes).unwrap().to_rgba8())
+    };
+    let after = |cmds: &[(&str, Value)]| {
+        let mut s = picture();
+        for (id, v) in cmds {
+            s.run(id, v).unwrap();
+        }
+        s
+    };
+    let light = ("picture.corrections", json!({"brightness": 20, "contrast": 10, "sharpen": 0}));
+    let color = ("picture.color", json!({"mode": "sepia"}));
+    let clear = ("picture.transparency", json!({"percent": 40}));
+    let effect = ("picture.effects", json!({"effect": "invert"}));
+    let style = ("picture.style", json!({"style": "thickFrame"}));
+    let border = ("picture.border", json!({"color": "00FF00", "width": 3}));
+    let one = shown(&after(&[light.clone(), color.clone(), clear.clone(), effect.clone(), style.clone(), border.clone()]));
+    let other = shown(&after(&[style.clone(), border.clone(), clear.clone(), effect.clone(), color.clone(), light.clone()]));
+    assert!(one.1 == other.1, "the same picture whatever came first");
+    let look = one.0;
+    assert_eq!(look.light, PictureLight { brightness: 20.0, contrast: 10.0, sharpen: 0.0 });
+    assert_eq!((look.color.as_ref().map(|(m, _)| m.as_str()), look.transparency), (Some("sepia"), 40.0));
+    assert_eq!((look.effect.as_deref(), look.style.as_deref(), look.border.map(|b| b.1)), (Some("invert"), Some("thickFrame"), Some(3)));
+    assert!(!look.is_plain());
+
+    // Each goes on its own; with all of them gone the picture is the one there was.
+    let mut s = after(&[light.clone(), clear.clone(), style.clone(), border.clone()]);
+    let plain = shown(&picture());
+    assert!(plain.0.is_plain());
+    s.run("picture.style", &json!({"style": "none"})).unwrap();
+    assert!(shown(&s).1 == shown(&after(&[clear.clone(), light.clone()])).1, "no style takes the border too, and leaves the light");
+    s.run("picture.border", &json!({"width": 2})).unwrap();
+    s.run("picture.border", &json!({"width": 0})).unwrap();
+    assert!(shown(&s).1 == shown(&after(&[light.clone(), clear.clone()])).1, "a border of no width is no border");
+    s.run("picture.corrections", &json!({})).unwrap();
+    s.run("picture.transparency", &json!({"percent": 0})).unwrap();
+    let last = shown(&s);
+    assert!(last.0.is_plain() && last.1 == plain.1 && last.0.base == plain.0.base);
+
+    // Taking the background away works on the picture under them, and leaves them on it.
+    let mut s = after(std::slice::from_ref(&light));
+    s.run("picture.removeBackground", &json!({"tolerance": 20})).unwrap();
+    let (look, bitmap) = shown(&s);
+    assert_eq!(look.light.brightness, 20.0);
+    let mut twin = picture();
+    twin.run("picture.removeBackground", &json!({"tolerance": 20})).unwrap();
+    twin.run(light.0, &light.1).unwrap();
+    assert!(bitmap == shown(&twin).1 && bitmap.pixels().any(|p| p.0[3] == 0), "the background is gone and the light stays");
+    s.run("picture.reset", &json!({})).unwrap();
+    assert!(shown(&s).1 == plain.1, "Reset Picture finds the first one");
+}
+
+/// Bring to Front, Send to Back and one step at a time, for objects of different paragraphs: what
+/// is drawn over what is what the order says, an object without an order is over all those with
+/// one, and the ones that didn't move keep the numbers they had.
+#[test]
+fn objects_are_put_over_and_under_each_other() {
+    use wordcraft_doc::para::Float;
+    let mut d = wordcraft_doc::Document::from_text("One\nTwo\nThree\nFour");
+    for (block, (x, z)) in [(10.0, 5), (20.0, 0), (30.0, 9), (40.0, 0)].into_iter().enumerate() {
+        let float = Float { wrap: Wrap::InFrontOfText, z, x, y: 10.0, ..Default::default() };
+        let shape = InlineObject::Shape {
+            kind: wordcraft_doc::para::ShapeKind::Rectangle,
+            w: 60.0,
+            h: 60.0,
+            fill: None,
+            stroke: None,
+            stroke_width: 1.0,
+            float,
+            story: None,
+            freeform: None,
+            effects: Default::default(),
+            extra: Default::default(),
+        };
+        d.insert_object(&Pos::body(block, 0), shape, &Default::default()).unwrap();
+    }
+    let mut s = Session::new(d);
+    // The objects by their x, lowest first, as the page draws them.
+    let drawn = |s: &mut Session| -> Vec<u32> {
+        let layout = s.layout();
+        let mut seen: Vec<u32> = Vec::new();
+        for item in &layout.pages[0].items {
+            if let wordcraft_layout::Placed::Object { path, .. } = item {
+                seen.push(path.0.first().copied().unwrap_or(0) as u32 + 1);
+            }
+        }
+        seen
+    };
+    let zs = |s: &Session| all_objects(s).iter().map(|(_, o)| o.frame().unwrap().2.z).collect::<Vec<_>>();
+    let pick = |s: &mut Session, n: usize| {
+        s.run("select.objects", &json!({"index": n - 1})).unwrap();
+    };
+    assert_eq!(drawn(&mut s), [1, 3, 2, 4], "5, 9, and the ones without an order over them");
+    pick(&mut s, 1);
+    let steps = s.undo_depth();
+    s.run("arrange.order", &json!({"to": "forward"})).unwrap();
+    assert_eq!(drawn(&mut s), [3, 1, 2, 4]);
+    assert_eq!((zs(&s)[2], zs(&s)[1], zs(&s)[3]), (9, 0, 0), "the others keep theirs");
+    assert_eq!(s.undo_depth(), steps + 1);
+    s.run("arrange.order", &json!({"to": "forward"})).unwrap();
+    assert_eq!(drawn(&mut s), [3, 2, 1, 4], "over one without an order");
+    s.run("arrange.order", &json!({"to": "back"})).unwrap();
+    assert_eq!(drawn(&mut s), [1, 3, 2, 4]);
+    s.run("arrange.order", &json!({"to": "backward"})).unwrap();
+    assert_eq!(drawn(&mut s), [1, 3, 2, 4], "nothing under it");
+    let before = (zs(&s), s.undo_depth());
+    s.run("arrange.order", &json!({"to": "back"})).unwrap();
+    assert_eq!((zs(&s), s.undo_depth()), before, "already there: no change to undo");
+    // Two at once keep their order among them, and stay picked.
+    pick(&mut s, 1);
+    s.run("select.addObject", &json!({"index": 2})).unwrap();
+    s.run("arrange.order", &json!({})).unwrap();
+    assert_eq!(drawn(&mut s), [2, 4, 1, 3], "to the front");
+    assert_eq!(picked_objects(&s).len(), 2);
+    s.run("arrange.order", &json!({"to": "backward"})).unwrap();
+    assert_eq!(drawn(&mut s), [2, 1, 3, 4]);
+    // The saved file says the same.
+    let back = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+    let mut again = Session::new(back);
+    assert_eq!(drawn(&mut again), [2, 1, 3, 4]);
+    // Behind the text is a layer of its own, and an object in line with the text has no order.
+    pick(&mut s, 4);
+    s.run("arrange.wrap", &json!({"wrap": "behindText"})).unwrap();
+    s.run("arrange.order", &json!({"to": "front"})).unwrap();
+    assert_eq!(drawn(&mut s), [4, 2, 1, 3]);
+    s.run("arrange.wrap", &json!({"wrap": "inline"})).unwrap();
+    assert!(matches!(s.run("arrange.order", &json!({"to": "front"})), Err(CmdError::Disabled(_))));
+    assert!(matches!(
+        {
+            pick(&mut s, 1);
+            s.run("arrange.order", &json!({"to": "sideways"}))
+        },
+        Err(CmdError::Params(_))
+    ));
+}
+
+/// The numbers of the order: only what moved gets a new one while there is room between its
+/// neighbours, and all of them do when there is none.
+#[test]
+fn orders_leave_the_ones_that_did_not_move() {
+    use super::arrange::orders;
+    assert_eq!(orders(&[(0, false), (0, false)]), [0, 0]);
+    assert_eq!(orders(&[(5, false), (7, true), (9, false), (0, false)]), [5, 7, 9, 0]);
+    let moved = orders(&[(5, false), (0, true), (6, false), (0, false)]);
+    assert!(moved[0] == 5 && moved[1] > 5 && moved[1] < moved[2] && moved[3] == 0, "{moved:?}");
+    assert_eq!(orders(&[(5, false), (0, false), (0, true), (0, false)]), [5, 1029, 2053, 0], "over one without an order");
+    assert_eq!(orders(&[(u32::MAX - 1, false), (3, true)]), [1, 2], "no room over the highest");
+    assert_eq!(orders(&[]), [0u32; 0]);
+}
+
+/// A chart and a diagram go anywhere in the text a picture does: the text around them, where they
+/// are dropped, the order; the file keeps it. Neither can be turned, as in Office.
+#[test]
+fn charts_and_diagrams_are_placed_like_pictures() {
+    for (id, params) in [("insert.chart", json!({"type": "column"})), ("insert.smartArt", json!({"layout": "process"}))] {
+        let mut s = Session::new(wordcraft_doc::Document::from_text("Some text\nand more of it"));
+        s.run(id, &params).unwrap();
+        s.run("select.objects", &json!({"index": 0})).unwrap();
+        let (w, h, _) = all_objects(&s)[0].1.frame().unwrap();
+        s.run("arrange.wrap", &json!({"wrap": "square"})).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        s.run("arrange.bounds", &json!({"page": 0, "x": 200.0, "y": 240.0})).unwrap();
+        let at = object_area(&mut s).rect;
+        assert!((at.x - 200.0).abs() < 0.5 && (at.y - 240.0).abs() < 0.5, "{id}: {at:?}");
+        assert!((at.w - w).abs() < 0.5 && (at.h - h).abs() < 0.5, "{id}: moved, not resized");
+        // Dragging a handle draws it again at its new size instead of stretching it.
+        s.run("arrange.bounds", &json!({"page": 0, "x": 200.0, "y": 240.0, "width": w / 2.0, "height": h})).unwrap();
+        let InlineObject::Graphic { graphic, w: half, .. } = all_objects(&s)[0].1.clone() else { panic!("{id}: a graphic") };
+        assert!((half - w / 2.0).abs() < 0.5, "{id}: {half}");
+        let mut again = Session::new(s.doc.clone());
+        again.run("select.objects", &json!({"index": 0})).unwrap();
+        again.run("picture.size", &json!({"width": w / 2.0, "height": h, "lockAspect": false})).unwrap();
+        let InlineObject::Graphic { graphic: sized, .. } = all_objects(&again)[0].1.clone() else { panic!("{id}: a graphic") };
+        assert!(graphic == sized, "{id}: as the command for its size draws it");
+        s.run("arrange.order", &json!({"to": "front"})).unwrap();
+        s.run("arrange.align", &json!({"h": "center"})).unwrap();
+        for turn in ["arrange.rotate", "arrange.rotation"] {
+            assert!(matches!(s.run(turn, &json!({"degrees": 90, "direction": "right"})), Err(CmdError::Disabled(_))), "{id}: {turn}");
+        }
+        let mut back = Session::new(wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap());
+        let (was, is) = (object_area(&mut s), object_area(&mut back));
+        assert_eq!(is.wrap, Wrap::Square, "{id}");
+        let near = |a: f32, b: f32| (a - b).abs() < 1.0;
+        assert!(near(was.rect.x, is.rect.x) && near(was.rect.y, is.rect.y) && near(was.rect.w, is.rect.w), "{id}: {:?} {:?}", was.rect, is.rect);
+    }
 }
 
 /// #513: Wrap Text › Fix Position on Page / Move with Text re-anchor a floating picture

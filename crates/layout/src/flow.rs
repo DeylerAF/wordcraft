@@ -2,7 +2,7 @@ use super::boxes::{BoxInput, BoxLayout, Edges, Joint, frame_float, joined, layou
 use super::cache::has_page_number_fields;
 use super::ctx::{Ctx, Joining};
 use super::floats::{
-    AnchoredFloat, AreaKind, FloatAnchor, LateFloats, ObjFrame, ObjectPlacement, WrapArea, anchor_floats, body_wraps, continued_exclusions,
+    AnchoredFloat, AreaKind, FloatAnchor, LateFloats, Layer, ObjFrame, ObjectPlacement, WrapArea, anchor_floats, body_wraps, continued_exclusions,
     drawing_wrap, drawn_size, fitting, float_rect, floating, late_floats, left_out_objects, place_late, place_objects, rel_exclusions, wrap_area,
 };
 use super::notes::{DECOR_STORY, NoteBox, para_notes};
@@ -196,8 +196,8 @@ fn place_page_text_frame(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, blo
     // objects raised over the text of the page laid out later.
     let mut items = Vec::new();
     push_para(&mut items, (StoryRef::Body, &path), &pl, (0, pl.lines.len()), origin, width, Edges::own(&pl, 0, pl.lines.len()));
-    let raised = items.len()..items.len() + front.len();
-    items.extend(front);
+    let raised = (items.len(), front.order);
+    items.extend(front.items);
     add_items(pb, behind, items, raised);
     // The body text after the frame wraps around it as its wrap mode says, and around its
     // floating objects as theirs say.
@@ -1003,8 +1003,8 @@ impl<'a> Flow<'a> {
             },
         );
         self.late.drew();
-        let raised = items.len()..items.len() + front.len();
-        items.extend(front);
+        let raised = (items.len(), front.order);
+        items.extend(front.items);
         // A paragraph mark kept with a closing page break (`ends_page` took it along) is drawn
         // on the break's line in Word: its own line takes no number.
         let break_mark = (fit.mark_with_break && l1 == n).then(|| l1.saturating_sub(1));
@@ -1277,24 +1277,28 @@ fn line_numbers(ctx: &mut Ctx, pb: &mut PageBuilder, pl: &ParaLayout, (l0, l1): 
     items
 }
 
-/// Add a piece's items to the last page: those `behind` the text at the front, the rest at the end,
-/// the `raised` ones among them (its floating objects) to be drawn over the page's text.
-fn add_items(pb: &mut PageBuilder, behind: Vec<Placed>, items: Vec<Placed>, raised: std::ops::Range<usize>) {
-    let n_behind = behind.len();
+/// Add a piece's items to the last page: those `behind` the text at the front, after the ones
+/// already there, the rest at the end. The `raised` ones among these (its floating objects: from
+/// which item on, and each object's place in the stack) are to be drawn over the page's text.
+fn add_items(pb: &mut PageBuilder, behind: Layer, items: Vec<Placed>, (start, raised): (usize, Vec<(u64, usize)>)) {
+    let n_behind = behind.items.len();
     if let Some(pg) = pb.pages.last_mut() {
-        let at = pg.items.len().saturating_sub(pb.behind.last().copied().unwrap_or(0));
-        if !raised.is_empty()
-            && let Some(f) = pb.front.last_mut()
-        {
-            f.push(at.saturating_add(raised.start)..at.saturating_add(raised.end));
+        let under = pb.behind.last().copied().unwrap_or(0).min(pg.items.len());
+        if let Some(f) = pb.front.last_mut() {
+            let mut at = pg.items.len().saturating_sub(under).saturating_add(start);
+            for (z, n) in raised {
+                f.push((z, at..at.saturating_add(n)));
+                at = at.saturating_add(n);
+            }
         }
-        for (i, it) in behind.into_iter().enumerate() {
-            pg.items.insert(i.min(pg.items.len()), it);
-        }
+        pg.items.splice(under..under, behind.items);
         pg.items.extend(items);
     }
     if let Some(b) = pb.behind.last_mut() {
         *b += n_behind;
+    }
+    if let Some(o) = pb.behind_order.last_mut() {
+        o.extend(behind.order);
     }
 }
 
@@ -1443,13 +1447,13 @@ pub(crate) fn place_outline_para(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragr
             depth: 0,
         },
     );
-    items.extend(front);
+    items.extend(front.items);
     let children = level < outline::BODY && outline::has_children(&o.levels, block);
     // Collapsed, or with something under it hidden by Show Level: the wavy line says so.
     let collapsed = children && o.hidden.get(block + 1).copied().unwrap_or(false);
     items.extend(outline::symbol_items(&pl, x, y, level, children, collapsed));
     if let Some(pg) = pb.page() {
-        for (i, it) in behind.into_iter().enumerate() {
+        for (i, it) in behind.items.into_iter().enumerate() {
             pg.items.insert(i.min(pg.items.len()), it);
         }
         pg.items.extend(items);
