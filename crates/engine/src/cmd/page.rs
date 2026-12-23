@@ -182,7 +182,8 @@ fn manual_hyphenation(s: &mut Session, v: &Value) -> CmdResult {
             if *story != StoryRef::Body {
                 continue;
             }
-            let Some(text) = s.doc.para_at(&Pos { story: *story, path: path.clone(), off: 0 }).map(|p| p.text.clone()) else { continue };
+            let Some(p) = s.doc.para_at(&Pos { story: *story, path: path.clone(), off: 0 }) else { continue };
+            let text = p.text.clone();
             for li in (*l0).max(1)..*l1 {
                 let (Some(prev), Some(line)) = (para.lines.get(li - 1), para.lines.get(li)) else { continue };
                 if prev.end != wordcraft_layout::LineEnd::Wrap || prev.hyphen.is_some() {
@@ -202,7 +203,9 @@ fn manual_hyphenation(s: &mut Session, v: &Value) -> CmdResult {
                 {
                     continue;
                 }
-                let points = wordcraft_proof::hyphen::hyphen_points(word, &lim);
+                let lang = s.doc.styles.resolve_char(p.props.style.as_deref(), p.props_of_char(line.start)).lang;
+                let lang = wordcraft_proof::ProofLang::from_tag(lang.as_deref());
+                let points = wordcraft_layout::hyphenation::points(word, &lim, lang);
                 // The room left at the end of the line above, and the width of each first part.
                 let room = prev.right - prev.end_x();
                 let hyphen_w = para
