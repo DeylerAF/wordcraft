@@ -1529,3 +1529,6 @@ mod cache_tests;
 
 #[cfg(test)]
 mod fill_alpha_tests;
+
+#[cfg(test)]
+mod test_log;
