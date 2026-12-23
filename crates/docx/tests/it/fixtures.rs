@@ -2763,14 +2763,20 @@ fn theme_styled_connectors_and_callout_boxes_keep_their_paint() {
     assert_eq!(shape(1), (ShapeKind::TextBox, Some(theme[1]), Some(Rgb(0, 0, 0)), 0.5, false, true));
     assert_eq!(shape(2), (ShapeKind::Rectangle, Some(theme[4]), Some(theme[4]), 1.0, false, false));
     assert_eq!(shape(3), (ShapeKind::ElbowConnector, None, Some(theme[5]), 0.5, false, false));
-    assert_eq!(shape(4).0, ShapeKind::RoundedRectangle);
+    assert_eq!(shape(4), (ShapeKind::Freeform, Some(theme[4]), Some(theme[4]), 1.0, false, false));
+    let callout = |d: &Document| match &paras(d)[0].objects[4] {
+        InlineObject::Shape { extra, .. } => extra.preset.as_deref().map(|p| p.name.clone()),
+        o => panic!("{o:?}"),
+    };
+    assert_eq!(callout(&d).as_deref(), Some("wedgeRoundRectCallout"));
     // The themed outline and the arrowhead survive saving.
     let again = wordcraft_docx::read(&wordcraft_docx::write(&d).unwrap()).unwrap();
     assert!(matches!(&paras(&again)[0].objects[0], InlineObject::Shape { stroke, extra, .. } if *stroke == Some(theme[7]) && extra.arrow_end));
+    assert_eq!(callout(&again), callout(&d));
 }
 
 /// A rounded rectangle's corner is its `adj` (100000ths of the shorter side), read, capped and
-/// written back; without one, and for presets only drawn as rounded rectangles, the default.
+/// written back; without one, the default. A callout with rounded corners is a callout.
 #[test]
 fn rounded_rectangle_corners_are_read_and_saved() {
     let geom = |prst: &str, av: &str| {
@@ -2800,8 +2806,15 @@ fn rounded_rectangle_corners_are_read_and_saved() {
             .collect()
     };
     let rounded = ShapeKind::RoundedRectangle;
-    let expected =
-        vec![(rounded, Some(3565)), (rounded, None), (rounded, Some(50_000)), (rounded, Some(0)), (rounded, None), (rounded, None), (rounded, None)];
+    let expected = vec![
+        (rounded, Some(3565)),
+        (rounded, None),
+        (rounded, Some(50_000)),
+        (rounded, Some(0)),
+        (rounded, None),
+        (rounded, None),
+        (ShapeKind::Freeform, None),
+    ];
     let d = read_body(&format!("<w:p>{body}</w:p>"));
     assert_eq!(corners(&d), expected);
     let bytes = wordcraft_docx::write(&d).unwrap();

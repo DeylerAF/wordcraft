@@ -198,24 +198,11 @@ pub(crate) fn shape_path(kind: ShapeKind, r: &Rect, corner: Option<u32>) -> Opti
                 wordcraft_doc::wrap::arrow_outline(kind, r.w, r.h).iter().map(|&(u, v)| (x0 + u * r.w, y0 + v * r.h)).collect();
             poly(&mut pb, &pts)
         }
-        ShapeKind::Star => {
-            let pts: Vec<(f32, f32)> = (0..10)
-                .map(|i| {
-                    let a = std::f32::consts::PI * i as f32 / 5.0 - std::f32::consts::FRAC_PI_2;
-                    let rad = if i % 2 == 0 { 1.0 } else { 0.4 };
-                    (cx + a.cos() * r.w / 2.0 * rad, cy + a.sin() * r.h / 2.0 * rad)
-                })
-                .collect();
-            poly(&mut pb, &pts);
-        }
-        ShapeKind::Heart => {
-            let (w, h) = (r.w, r.h);
-            pb.move_to(cx, y0 + h * 0.3);
-            pb.cubic_to(cx, y0, x0, y0, x0, y0 + h * 0.3);
-            pb.cubic_to(x0, y0 + h * 0.6, cx - w * 0.1, y0 + h * 0.75, cx, y1);
-            pb.cubic_to(cx + w * 0.1, y0 + h * 0.75, x1, y0 + h * 0.6, x1, y0 + h * 0.3);
-            pb.cubic_to(x1, y0, cx, y0, cx, y0 + h * 0.3);
-            pb.close();
+        // As the catalogue of presets has them.
+        ShapeKind::Star | ShapeKind::Heart => {
+            for piece in wordcraft_doc::preset::of_kind(kind, None)?.pieces([x0, y0, r.w, r.h]) {
+                append_path(&mut pb, &wordcraft_layout::display::seg_path(&piece.segs));
+            }
         }
         // The outer rectangle and the hole wound the other way: a hole under either fill rule.
         ShapeKind::Frame => {

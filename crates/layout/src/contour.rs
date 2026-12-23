@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use wordcraft_doc::para::{Float, InlineObject, Wrap};
+use wordcraft_doc::para::{Float, InlineObject, ShapeKind, Wrap};
 use wordcraft_doc::wrap::{ALPHA_GRID, MAX_WRAP_POINTS, alpha_outline, shape_outline};
 use wordcraft_geom::{Rect, finite};
 
@@ -158,7 +158,11 @@ pub fn wrap_outline(
         return Some(Arc::new(p.unit()));
     }
     match o {
-        InlineObject::Shape { kind, extra, .. } => shape_outline(*kind, w, h, extra.corner).map(Arc::new),
+        InlineObject::Shape { kind, extra, .. } => match extra.preset.as_deref().filter(|_| *kind == ShapeKind::Freeform) {
+            Some(preset) => preset.outline(w, h),
+            None => shape_outline(*kind, w, h, extra.corner),
+        }
+        .map(Arc::new),
         InlineObject::Image { media, crop, .. } => picture(media, *crop),
         _ => None,
     }

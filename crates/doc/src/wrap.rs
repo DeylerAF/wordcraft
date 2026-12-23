@@ -94,44 +94,22 @@ pub fn shape_outline(kind: ShapeKind, w: f32, h: f32, corner: Option<u32>) -> Op
         ShapeKind::RightTriangle => vec![(0.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
         ShapeKind::Diamond => vec![(0.5, 0.0), (1.0, 0.5), (0.5, 1.0), (0.0, 0.5)],
         ShapeKind::Arrow | ShapeKind::ArrowLeft | ShapeKind::ArrowUp | ShapeKind::ArrowDown => arrow_outline(kind, w, h),
-        ShapeKind::Star => (0..10)
-            .map(|i| {
-                let a = PI * i as f32 / 5.0 - FRAC_PI_2;
-                let r = if i % 2 == 0 { 0.5 } else { 0.2 };
-                (0.5 + r * a.cos(), 0.5 + r * a.sin())
-            })
-            .collect(),
-        ShapeKind::Heart => {
-            let curves = [
-                [(0.5, 0.3), (0.5, 0.0), (0.0, 0.0), (0.0, 0.3)],
-                [(0.0, 0.3), (0.0, 0.6), (0.4, 0.75), (0.5, 1.0)],
-                [(0.5, 1.0), (0.6, 0.75), (1.0, 0.6), (1.0, 0.3)],
-                [(1.0, 0.3), (1.0, 0.0), (0.5, 0.0), (0.5, 0.3)],
-            ];
-            let mut pts = Vec::new();
-            for [p0, p1, p2, p3] in curves {
-                for k in 0..10 {
-                    let t = k as f32 / 10.0;
-                    let u = 1.0 - t;
-                    let b = |a: f32, b: f32, c: f32, d: f32| u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d;
-                    pts.push((b(p0.0, p1.0, p2.0, p3.0), b(p0.1, p1.1, p2.1, p3.1)));
-                }
-            }
-            pts
-        }
+        // Drawn from the catalogue, at a size whose sides are all right for them.
+        ShapeKind::Star | ShapeKind::Heart => return crate::preset::of_kind(kind, None).and_then(|p| p.outline(100.0, 100.0)),
     };
     Some(pts)
 }
 
 /// A block arrow's outline in unit coordinates (0..1 across a `w` × `h` frame), pointing the way
 /// `kind` says (right for anything but the left, up and down arrows). The head is half the arrow's
-/// thickness long, the shaft 40% of the thickness thick.
+/// thickness long, the shaft half of the thickness thick, as the presets are without values of
+/// their own.
 pub fn arrow_outline(kind: ShapeKind, w: f32, h: f32) -> Vec<(f32, f32)> {
     let vertical = matches!(kind, ShapeKind::ArrowUp | ShapeKind::ArrowDown);
     let (len, thick) = if vertical { (h, w) } else { (w, h) };
     let head = if len > 0.0 { (0.5 * thick / len).min(1.0) } else { 0.5 };
     // Pointing right: `u` runs along the arrow from its tail, `v` across it.
-    let right = [(0.0, 0.3), (1.0 - head, 0.3), (1.0 - head, 0.0), (1.0, 0.5), (1.0 - head, 1.0), (1.0 - head, 0.7), (0.0, 0.7)];
+    let right = [(0.0, 0.25), (1.0 - head, 0.25), (1.0 - head, 0.0), (1.0, 0.5), (1.0 - head, 1.0), (1.0 - head, 0.75), (0.0, 0.75)];
     right
         .iter()
         .map(|&(u, v)| match kind {
@@ -171,6 +149,16 @@ pub fn alpha_outline(gw: usize, gh: usize, opaque: impl Fn(usize, usize) -> bool
     }
     let hull = simplify_convex(convex_hull(pts), MAX_DERIVED_POINTS);
     (hull.len() >= 3).then(|| hull.into_iter().map(|(x, y)| (x as f32 / gw as f32, y as f32 / gh as f32)).collect())
+}
+
+/// What encloses `pts` (unit coordinates), in at most [`MAX_DERIVED_POINTS`] points; `None` when
+/// they have no area.
+pub(crate) fn hull(pts: impl Iterator<Item = (f32, f32)>) -> Option<Vec<(f32, f32)>> {
+    const GRID: f32 = 4096.0;
+    let cell = |v: f32| (v.clamp(-4.0, 5.0) * GRID).round() as i32;
+    let cells = pts.filter(|(x, y)| x.is_finite() && y.is_finite()).map(|(x, y)| (cell(x), cell(y))).collect();
+    let hull = simplify_convex(convex_hull(cells), MAX_DERIVED_POINTS);
+    (hull.len() >= 3).then(|| hull.into_iter().map(|(x, y)| (x as f32 / GRID, y as f32 / GRID)).collect())
 }
 
 /// The convex hull of integer points, counter-clockwise (monotone chain).
@@ -260,7 +248,8 @@ mod tests {
                 for corner in [None, Some(0), Some(3_565), Some(u32::MAX)] {
                     let pts = shape_outline(kind, w, h, corner).unwrap();
                     assert!(pts.len() >= 3 && pts.len() <= MAX_DERIVED_POINTS, "{kind:?}");
-                    assert!(pts.iter().all(|(x, y)| (-0.001..=1.001).contains(x) && (-0.001..=1.001).contains(y)), "{kind:?}");
+                    // The heart of the standard is a hair wider than its frame.
+                    assert!(pts.iter().all(|(x, y)| (-0.005..=1.005).contains(x) && (-0.005..=1.005).contains(y)), "{kind:?}: {pts:?}");
                 }
             }
         }

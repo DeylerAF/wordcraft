@@ -32,6 +32,20 @@ impl Paint {
             Paint::Radial { c, r, stops } => Paint::Radial { c: *c, r: *r, stops: fade(stops) },
         }
     }
+    /// This paint with `share` of white mixed into every colour, or of black when negative: the
+    /// lighter and darker faces of a solid.
+    pub fn shaded(&self, share: f32) -> Paint {
+        let share = if share.is_finite() { share.clamp(-1.0, 1.0) } else { 0.0 };
+        let to = if share > 0.0 { 255.0 } else { 0.0 };
+        let mix = |v: u8| (f32::from(v) + (to - f32::from(v)) * share.abs()).round() as u8;
+        let shade = |c: &Rgb| Rgb(mix(c.0), mix(c.1), mix(c.2));
+        let stops = |s: &Vec<(f32, Rgb, f32)>| s.iter().map(|(o, c, x)| (*o, shade(c), *x)).collect();
+        match self {
+            Paint::Solid(c, x) => Paint::Solid(shade(c), *x),
+            Paint::Linear { p0, p1, stops: s } => Paint::Linear { p0: *p0, p1: *p1, stops: stops(s) },
+            Paint::Radial { c, r, stops: s } => Paint::Radial { c: *c, r: *r, stops: stops(s) },
+        }
+    }
     /// Inset soft-edge paints. Solid bands composite to the fill's target opacity.
     pub fn soft_bands(&self, radius: f32) -> Vec<(f32, Paint)> {
         match self {

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use wordcraft_doc::para::{Float, InlineObject, Wrap};
+use wordcraft_doc::preset;
 use wordcraft_doc::props::{TextDirection, TextVert, VAlign};
 use wordcraft_doc::section::SectionStart;
 use wordcraft_doc::{Block, Blocks, Path, StoryRef, TextBody};
@@ -135,10 +136,44 @@ pub(crate) fn box_items(ctx: &mut Ctx, id: u32, rect: Rect, depth: usize) -> Vec
     place(items, &body, rect, across)
 }
 
-/// The height of a `w` wide text box `id` that resizes to fit its text (`a:spAutoFit`): its text's
-/// depth plus its top and bottom margins, as Word fits it when laying the document out. `None`
-/// for a box that keeps its own height: one that doesn't resize, with turned text, or linked.
-pub(crate) fn fitted_height(ctx: &mut Ctx, id: u32, w: f32) -> Option<f32> {
+/// Where the text of `shape`, whose text box is `id`, goes when the shape is drawn at `rect`:
+/// inside its outline, as [`preset::text_area`] says. Linked boxes share their text out by their
+/// whole frames.
+pub(crate) fn text_rect(ctx: &mut Ctx, shape: &InlineObject, id: u32, rect: Rect) -> Rect {
+    ctx.chains.build(ctx.doc);
+    match preset::text_area(shape, rect.w, rect.h).filter(|_| !ctx.chains.member.contains_key(&id)) {
+        Some([x, y, w, h]) => Rect::new(rect.x + x, rect.y + y, w, h),
+        None => rect,
+    }
+}
+
+/// Tallest a shape grows to fit its text, points (as [`crate::floats::drawn_size`] draws it).
+const MAX_FITTED: f32 = 4000.0;
+
+/// How tall `shape` is, `w` wide, once its text has `room` of height inside its outline. `None`
+/// when no height gives it that.
+fn height_for(shape: &InlineObject, w: f32, room: f32) -> Option<f32> {
+    let tall = |h: f32| preset::text_area(shape, w, h).map_or(h, |r| r[3]);
+    let (mut low, mut high) = (0.0, MAX_FITTED);
+    if !room.is_finite() || tall(high) < room {
+        return None;
+    }
+    for _ in 0..24 {
+        let middle = (low + high) / 2.0;
+        if tall(middle) < room {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Some(high)
+}
+
+/// The height of `shape`, a `w` wide one whose text box `id` resizes to fit its text
+/// (`a:spAutoFit`): its text's depth plus its top and bottom margins, and what its outline takes
+/// above and below, as Word fits it when laying the document out. `None` for a box that keeps its
+/// own height: one that doesn't resize, with turned text, or linked.
+pub(crate) fn fitted_height(ctx: &mut Ctx, shape: &InlineObject, id: u32, w: f32) -> Option<f32> {
     let body = ctx.doc.parts.get(&id).map(|p| p.body)?;
     if !body.auto_fit || body.vert.turn() != TextDirection::Horizontal || body.next.is_some() {
         return None;
@@ -148,15 +183,36 @@ pub(crate) fn fitted_height(ctx: &mut Ctx, id: u32, w: f32) -> Option<f32> {
         return None;
     }
     let blocks = ctx.doc.parts.get(&id).map(|p| p.blocks.clone()).unwrap_or_default();
-    let (len, _) = frame(&body, w, 0.0);
-    // Measuring doesn't count the box's list numbers and equations: `box_items` lays it out again.
-    let snap = (ctx.counters.clone(), ctx.eq_count);
-    let items = lay(ctx, id, &blocks, len, body.vert, 0);
-    (ctx.counters, ctx.eq_count) = snap;
+    // How deep the text is in `wide` points across, its margins included.
+    let depth = |ctx: &mut Ctx, wide: f32| {
+        let (len, _) = frame(&body, wide, 0.0);
+        // Measuring doesn't count the box's list numbers and equations: `box_items` lays it out
+        // again.
+        let snap = (ctx.counters.clone(), ctx.eq_count);
+        let items = lay(ctx, id, &blocks, len, body.vert, 0);
+        (ctx.counters, ctx.eq_count) = snap;
+        let [_, t, _, b] = body.insets_pt();
+        extent(&items) + t + b
+    };
+    let h = match preset::text_area(shape, w, w) {
+        None => Some(depth(ctx, w)),
+        // The room across may depend on the height (a rounded corner's): found in a few steps.
+        Some([_, _, mut wide, _]) => {
+            let mut fitted = None;
+            for _ in 0..4 {
+                let room = depth(ctx, wide);
+                fitted = height_for(shape, w, room);
+                let now = fitted.and_then(|h| preset::text_area(shape, w, h)).map_or(wide, |r| r[2]);
+                if (now - wide).abs() < 0.5 {
+                    break;
+                }
+                wide = now;
+            }
+            fitted
+        }
+    };
     ctx.boxes.leave();
-    let [_, t, _, b] = body.insets_pt();
-    let h = extent(&items) + t + b;
-    h.is_finite().then_some(h)
+    h.filter(|h| h.is_finite())
 }
 
 /// Move items laid out in a box's frame onto the page: aligned in the `across` room (top,

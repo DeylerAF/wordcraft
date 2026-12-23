@@ -2,6 +2,7 @@ use super::arrange::{MAX_OFFSET, bounds, copy_to, move_with_text, order, unalign
 use super::embedded::{has_embedded_file, save_embedded};
 use super::group::{add_object, group, ungroup};
 use super::picture::{PictureLight, adjust, clear_lum, crop, each_picture, relook, remove_background, reset, shape_size, size};
+use super::preset::{add_text, can_hold_text, change_shape, drag_point, has_points};
 use super::select::{
     all_objects, alt_text, can_group, edit_obj, has_any_picture, has_any_shape, has_any_turnable, has_floating, has_group, has_object, has_picture,
     has_placeable, has_shape, has_shape_or_canvas, has_sizable, has_stacked, is_shape_or_canvas, obj_size, objects_list, selected_or_text_box,
@@ -402,18 +403,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 r#"{"shadow"?: preset|{"preset"?, "color"?: "RRGGBB", "transparency"?: %, "blur"?: pt, "distance"?: pt, "angle"?: deg}|null, "glow"?: pt|{"color"?: "RRGGBB", "size"?: pt, "transparency"?: %}|null, "softEdge"?: pt|null}  (shadow presets: offsetBottomRight, offsetBottom, offsetBottomLeft, offsetRight, offsetCenter, offsetLeft, offsetTopRight, offsetTop, offsetTopLeft; an omitted key is left as it is; applies to every shape in the selection)"#,
             )
             .when(has_any_shape),
-        CommandSpec::new("shape.change", "Change Shape", "Shape Format › Insert Shapes", |s, v| {
-            let kind: wordcraft_doc::para::ShapeKind = serde_json::from_value(v.get("kind").cloned().unwrap_or(json!("rectangle"))).map_err(|e| CmdError::Params(e.to_string()))?;
-            with_obj(s, |o| {
-                if let InlineObject::Shape { kind: k, extra, .. } = o {
-                    *k = kind;
-                    // A geometry kept from a file is no longer this shape's.
-                    extra.odf_geometry = None;
-                }
-            })
-        })
-        .params(r#"{"kind": string}"#)
-        .when(has_shape),
+        CommandSpec::new("shape.change", "Change Shape", "Shape Format › Insert Shapes", change_shape)
+            .params(r#"{"kind": string, "adjust"?: [number]}  (a kind of insert.shape or any DrawingML preset, such as wedgeRectCallout, and its adjust values)"#)
+            .when(has_shape),
+        CommandSpec::new("shape.adjust", "Change Proportions", "Shape Format › Insert Shapes", drag_point)
+            .params(r#"{"point": n, "x": pt, "y": pt, "page"?: n} | {"values": [number]}  (one of the shape's yellow points dragged to a place on the page, or its adjust values)"#)
+            .when(has_points),
+        CommandSpec::new("shape.addText", "Add Text", "Shape Format › Text", add_text)
+            .params(r#"{}  (the caret goes into the selected shape's text)"#)
+            .when(can_hold_text),
         CommandSpec::new("shape.textDirection", "Text Direction", "Shape Format › Text", |s, v| {
             let dir = p::str(v, "dir").unwrap_or("horz");
             let vert = match dir {

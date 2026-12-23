@@ -279,6 +279,13 @@ impl InlineObject {
             *w = nw;
             *h = nh;
         }
+        // A preset keeps its proportions, not its points: a callout's corners don't stretch.
+        if let InlineObject::Shape { freeform, extra, .. } = self
+            && let Some(preset) = &extra.preset
+        {
+            let alpha = freeform.as_ref().map_or(1.0, |f| f.alpha);
+            *freeform = Some(std::sync::Arc::new(preset.freeform(nw, nh, alpha)));
+        }
         if let InlineObject::Group { ch_w, ch_h, canvas: Some(_), .. } = self {
             *ch_w = nw;
             *ch_h = nh;

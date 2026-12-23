@@ -1131,7 +1131,7 @@ fn objects_are_put_over_and_under_each_other() {
         let mut seen: Vec<u32> = Vec::new();
         for item in &layout.pages[0].items {
             if let wordcraft_layout::Placed::Object { path, .. } = item {
-                seen.push(path.0.first().copied().unwrap_or(0) as u32 + 1);
+                seen.push(path.0.first().copied().unwrap_or(0) + 1);
             }
         }
         seen

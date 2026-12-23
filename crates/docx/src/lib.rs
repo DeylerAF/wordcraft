@@ -6,6 +6,7 @@
 
 mod fit;
 mod model_bridge;
+mod presets;
 
 pub use craft_docx::{
     DEFAULT_SPIN_COUNT, DocxError, EmbeddedFont, Flavor, MAX_PASSWORD_CHARS, MAX_SOURCES, MAX_XML_FILE, PASSWORD_REQUIRED, PasswordCheck,
@@ -57,7 +58,7 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
         let importer = opts.chunks?;
         let chunk = AltChunk { content_type: shared_chunk.content_type, part: shared_chunk.part, bytes: shared_chunk.bytes };
         let doc = importer(&chunk)?;
-        match to_shared_model(&doc) {
+        match model_bridge::to_shared_with_presets(&doc) {
             Ok(shared) => Some(shared),
             Err(e) => {
                 log::warn!("docx: dropping alt chunk {}: {e}", chunk.part);
@@ -66,42 +67,50 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
         }
     };
 
-    let shared_opts =
-        craft_docx::ReadOptions { password: opts.password, chunks: opts.chunks.as_ref().map(|_| &bridge_importer as craft_docx::ChunkImporter) };
+    // An encrypted package is opened here, so that its shapes can be looked at too.
+    let opened = if is_encrypted(bytes) { Some(decrypt(bytes, opts.password)?) } else { None };
+    let bytes = opened.as_deref().unwrap_or(bytes);
+    let marked = presets::mark_package(bytes);
+    let shared_opts = craft_docx::ReadOptions {
+        password: if opened.is_some() { None } else { opts.password },
+        chunks: opts.chunks.as_ref().map(|_| &bridge_importer as craft_docx::ChunkImporter),
+    };
 
-    let shared = craft_docx::read_with(bytes, &shared_opts)?;
+    let shared = craft_docx::read_with(marked.as_deref().unwrap_or(bytes), &shared_opts)?;
     from_shared_model(shared)
 }
 
 /// Read a Word XML file (`.xml`).
 pub fn read_xml(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocxError> {
-    let shared = craft_docx::read_xml(bytes)?;
+    let marked = std::str::from_utf8(bytes).ok().and_then(presets::mark);
+    let shared = craft_docx::read_xml(marked.as_ref().map_or(bytes, |text| text.as_bytes()))?;
     from_shared_model(shared)
 }
 
 /// Write a document as `.docx`.
 pub fn write(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
-    let shared = to_shared_model(doc)?;
-    craft_docx::write(&shared)
+    let shared = model_bridge::to_shared_with_presets(doc)?;
+    craft_docx::write(&shared).map(presets::restore_package)
 }
 
 /// Write a document with a specific package flavor.
 pub fn write_as(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
-    let shared = to_shared_model(doc)?;
-    craft_docx::write_as(&shared, flavor)
+    let shared = model_bridge::to_shared_with_presets(doc)?;
+    craft_docx::write_as(&shared, flavor).map(presets::restore_package)
 }
 
 /// Write a Word package with the already-confirmed loss of radio interactivity.
 pub fn write_as_flattening_radios(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
-    let shared = to_shared_model(doc)?;
+    let shared = model_bridge::to_shared_with_presets(doc)?;
     let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
-    craft_docx::write_as_with_options(&shared, flavor, options)
+    craft_docx::write_as_with_options(&shared, flavor, options).map(presets::restore_package)
 }
 
 /// Write a document as a Flat OPC XML file.
 pub fn write_flat(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
-    let shared = to_shared_model(doc)?;
-    craft_docx::write_flat(&shared)
+    let shared = model_bridge::to_shared_with_presets(doc)?;
+    let bytes = craft_docx::write_flat(&shared)?;
+    Ok(std::str::from_utf8(&bytes).ok().and_then(presets::restore).map_or(bytes, String::into_bytes))
 }
 
 /// Write a document as Word 2003 XML.

@@ -475,6 +475,11 @@ fn blend_backgrounds(items: &[Draw], p: wordcraft_geom::Point, opts: &RenderOpti
                 let alpha = effects.sanitized().soft_edge.map_or(alpha, |radius| soft_fill_alpha(*rect, *kind, *corner, radius, fill, p));
                 (color, alpha)
             }
+            Draw::Path { segs, fill: Some(fill), .. }
+                if kurbo::Shape::contains(&wordcraft_layout::display::seg_path(segs), kurbo::Point::new(p.x as f64, p.y as f64)) =>
+            {
+                fill.at(p.x, p.y)
+            }
             Draw::Clip { rect, items } if rect.contains(p) => {
                 blend_backgrounds(items, p, opts, bg, depth + 1);
                 continue;
@@ -1442,25 +1447,11 @@ pub fn shape_path(kind: ShapeKind, r: kurbo::Rect, corner: Option<u32>) -> BezPa
                 .collect();
             poly(&pts)
         }
-        ShapeKind::Star => {
-            let mut pts = Vec::new();
-            for i in 0..10 {
-                let a = std::f64::consts::PI * (i as f64) / 5.0 - std::f64::consts::FRAC_PI_2;
-                let rad = if i % 2 == 0 { 1.0 } else { 0.4 };
-                pts.push((cx + a.cos() * r.width() / 2.0 * rad, cy + a.sin() * r.height() / 2.0 * rad));
-            }
-            poly(&pts)
-        }
-        ShapeKind::Heart => {
-            let (w, h) = (r.width(), r.height());
-            let mut p = BezPath::new();
-            p.move_to((cx, r.y0 + h * 0.3));
-            p.curve_to((cx, r.y0), (r.x0, r.y0), (r.x0, r.y0 + h * 0.3));
-            p.curve_to((r.x0, r.y0 + h * 0.6), (cx - w * 0.1, r.y0 + h * 0.75), (cx, r.y1));
-            p.curve_to((cx + w * 0.1, r.y0 + h * 0.75), (r.x1, r.y0 + h * 0.6), (r.x1, r.y0 + h * 0.3));
-            p.curve_to((r.x1, r.y0), (cx, r.y0), (cx, r.y0 + h * 0.3));
-            p.close_path();
-            p
+        // As the catalogue of presets has them.
+        ShapeKind::Star | ShapeKind::Heart => {
+            let frame = [r.x0, r.y0, r.width(), r.height()].map(|v| v as f32);
+            let pieces = wordcraft_doc::preset::of_kind(kind, None).map(|p| p.pieces(frame)).unwrap_or_default();
+            wordcraft_layout::display::seg_path(&pieces.into_iter().flat_map(|p| p.segs).collect::<Vec<_>>())
         }
         // The outer rectangle clockwise and the hole counter-clockwise: a hole under either
         // fill rule.

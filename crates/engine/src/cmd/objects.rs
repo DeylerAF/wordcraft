@@ -17,6 +17,7 @@ mod arrange;
 mod embedded;
 mod group;
 mod picture;
+mod preset;
 mod select;
 mod shape;
 mod specs;
@@ -29,6 +30,8 @@ use group::ungroup;
 pub use picture::{OriginalSize, PictureLight, PictureLook, cropped_original_size, drawn_frame_size, fit_size, original_size, picture_look};
 #[cfg(test)]
 use picture::{clear_background, grown, picture_style};
+pub(crate) use preset::Asked;
+pub use preset::{Bent, bent, yellow_points};
 #[cfg(test)]
 pub(crate) use select::all_objects;
 pub(crate) use select::select_object;

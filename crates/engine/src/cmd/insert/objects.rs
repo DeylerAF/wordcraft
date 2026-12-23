@@ -273,14 +273,14 @@ pub(super) fn icon(s: &mut Session, v: &Value) -> CmdResult {
 }
 
 pub(super) fn shape(s: &mut Session, v: &Value) -> CmdResult {
-    let kind: ShapeKind =
-        serde_json::from_value(v.get("kind").cloned().unwrap_or(json!("rectangle"))).map_err(|e| CmdError::Params(e.to_string()))?;
+    let asked = crate::cmd::objects::Asked::from(v)?;
+    let kind = asked.kind();
     let w = p::f32(v, "width").unwrap_or(108.0).clamp(4.0, 2000.0);
     let h =
         p::f32(v, "height").unwrap_or(if kind == ShapeKind::Line { 1.0 } else { 72.0 }).clamp(if kind.is_connector() { 0.0 } else { 1.0 }, 2000.0);
     let fill = match p::str(v, "fill") {
         Some(c) => Rgb::parse(c),
-        None if kind.is_open() => None,
+        None if asked.is_open() => None,
         None => Some(Rgb(0x15, 0x60, 0x82)),
     };
     // Arrowheads on lines and connectors.
@@ -299,7 +299,7 @@ pub(super) fn shape(s: &mut Session, v: &Value) -> CmdResult {
         Float { wrap: Wrap::Inline, ..Default::default() }
     };
     let stroke = p::str(v, "stroke").and_then(Rgb::parse).or(Some(Rgb(0x0E, 0x40, 0x5A)));
-    let obj = InlineObject::Shape {
+    let mut obj = InlineObject::Shape {
         kind,
         w,
         h,
@@ -312,6 +312,7 @@ pub(super) fn shape(s: &mut Session, v: &Value) -> CmdResult {
         effects: Default::default(),
         extra,
     };
+    asked.put(&mut obj);
     // A selected Drawing Canvas takes it in (and stays selected for the next one).
     if crate::cmd::canvas::add_member(s, obj.clone())?.is_some() {
         return sel_result(s);

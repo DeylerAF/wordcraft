@@ -190,6 +190,10 @@ pub(super) fn shape_draws(rect: Rect, look: &ShapeLook, opts: &DisplayOptions, o
         line_draws(rect, kind, stroke, stroke_width, effects, extra, out);
         return;
     }
+    if let Some(preset) = extra.preset.as_deref().filter(|_| kind == ShapeKind::Freeform) {
+        super::preset::preset_draws(rect, preset, look, fill, out);
+        return;
+    }
     let Some(f) = freeform.filter(|_| kind == ShapeKind::Freeform) else {
         out.push(Draw::Shape {
             rect,
@@ -254,7 +258,7 @@ pub(super) fn shape_draws(rect: Rect, look: &ShapeLook, opts: &DisplayOptions, o
 }
 
 // Dash lengths use the effective width used by both path painters.
-fn path_stroke_width(width: f32) -> f32 {
+pub(super) fn path_stroke_width(width: f32) -> f32 {
     if width.is_finite() && width > 0.0 { width.clamp(0.25, 200.0) } else { 0.75 }
 }
 
@@ -276,7 +280,7 @@ fn path_arrowhead(points: &[(f32, f32)], color: Rgb, stroke_width: f32, style: A
 
 /// A filled triangular arrowhead with its tip at `tip`, pointing along unit vector `dir`: as long
 /// and as wide as `style` makes it for a `stroke_width` line ([`ArrowStyle::dims`]).
-fn arrowhead(tip: (f32, f32), (dx, dy): (f32, f32), stroke_width: f32, style: ArrowStyle, color: Rgb) -> Draw {
+pub(super) fn arrowhead(tip: (f32, f32), (dx, dy): (f32, f32), stroke_width: f32, style: ArrowStyle, color: Rgb) -> Draw {
     let (len, wide) = style.dims(stroke_width);
     let (bx, by) = (tip.0 - dx * len, tip.1 - dy * len);
     let (nx, ny) = (-dy * wide / 2.0, dx * wide / 2.0);
@@ -359,7 +363,7 @@ fn line_draws(
 /// none of its stroke shows outside the head (#6767): where the head is as wide as the stroke,
 /// plus what the cap reaches past the end. A head is at least twice as wide as its line, so this
 /// is inside the head; never past its base.
-fn arrow_inset(stroke_width: f32, style: ArrowStyle, cap: LineCap) -> f32 {
+pub(super) fn arrow_inset(stroke_width: f32, style: ArrowStyle, cap: LineCap) -> f32 {
     let width = path_stroke_width(stroke_width);
     let (len, wide) = style.dims(stroke_width);
     let reach = if cap == LineCap::Flat { 0.0 } else { width / 2.0 };
@@ -371,7 +375,7 @@ fn arrow_inset(stroke_width: f32, style: ArrowStyle, cap: LineCap) -> f32 {
 /// moves at most half way to its neighbouring point, so the path keeps its shape, and a curve its
 /// direction at the end. The two ends of a single straight segment share its length in proportion
 /// to their distances instead, so an end without an arrowhead leaves its share to the other.
-fn shorten_ends(segs: &mut [PathSeg], [(start, start_dir), (end, end_dir)]: [(f32, (f32, f32)); 2]) {
+pub(super) fn shorten_ends(segs: &mut [PathSeg], [(start, start_dir), (end, end_dir)]: [(f32, (f32, f32)); 2]) {
     let distance = |by: f32| if by.is_finite() { by.max(0.0) } else { 0.0 };
     let (start, end) = (distance(start), distance(end));
     let share = |by: f32| match segs {

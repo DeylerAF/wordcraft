@@ -8885,7 +8885,9 @@ version = "0.21.0"
 dependencies = [
  "base64 0.23.1",
  "craft-codepage",
+ "craft-drawingml",
  "craft-zip",
+ "kurbo",
  "log",
  "proptest",
  "serde",

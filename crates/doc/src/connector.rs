@@ -225,6 +225,11 @@ pub struct ShapeExtra {
     /// line, and is drawn across [`HorizontalRule::pct`] of it or at the shape's own width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hr: Option<HorizontalRule>,
+    /// The preset a [`ShapeKind::Freeform`] is, for the presets that have no kind of their own
+    /// (a callout, a flowchart symbol, an arrow with its own proportions): what it is drawn from
+    /// and saved as. The shape's freeform is the same geometry at the shape's size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<std::sync::Arc<crate::preset::Preset>>,
 }
 
 /// How a horizontal rule sits on its line (VML `o:hrpct`, `o:hralign`), as Word draws one:
