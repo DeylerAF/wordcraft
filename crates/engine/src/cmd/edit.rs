@@ -91,14 +91,14 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         CommandSpec::new("edit.paste", "Paste", LINKED_CLIPBOARD_LOCATION, paste)
             .key("Mod+V / Shift+Insert")
-            .params(r#"{"text"?: string, "html"?: string, "rtf"?: string, "privateClipboard"?: bool}"#),
+            .params(r#"{"text"?: string, "html"?: string, "rtf"?: string, "docx"?: base64 (a copy of another window as a Word file; the others are not read then), "privateClipboard"?: bool}"#),
         CommandSpec::new("edit.pasteNestedTable", "Paste as Nested Table", "Home › Clipboard › Paste", paste_nested)
             .params(r#"{"text"?: string, "html"?: string, "rtf"?: string, "privateClipboard"?: bool} (a copied table with the caret in a table cell nests in that cell; Paste instead inserts its rows or overwrites the cells from the caret's)"#),
         CommandSpec::new("edit.pasteText", "Paste: Keep Text Only", "Home › Clipboard › Paste", paste_text)
             .params(r#"{"text"?: string}"#)
             .key("Mod+Shift+Alt+V"),
         CommandSpec::new("edit.pasteMerge", "Paste: Merge Formatting", "Home › Clipboard › Paste", paste_merge)
-            .params(r#"{"text"?: string, "html"?: string, "rtf"?: string, "privateClipboard"?: bool}"#),
+            .params(r#"{"text"?: string, "html"?: string, "rtf"?: string, "docx"?: base64 (as Paste), "privateClipboard"?: bool}"#),
         CommandSpec::new("edit.clipboardPane", "Clipboard Pane", "Home › Clipboard", |s, v| {
             let on = p::bool(v, "value").unwrap_or(!s.view.clipboard_pane);
             s.view.clipboard_pane = on;

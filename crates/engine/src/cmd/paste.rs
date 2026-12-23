@@ -358,7 +358,35 @@ fn copied_fragment(s: &Session, source: &Fragment) -> Result<Fragment, CmdError>
     Ok(fragment)
 }
 
+/// The copy as a Word file, with the styles and the lists it uses: what a front end puts on the system clipboard for another
+/// window of the program, whose Paste takes it as `docx`. HTML and RTF have no shapes, charts, notes or fields to fill in.
+pub fn copied_docx(s: &Session) -> Option<Vec<u8>> {
+    let mut document = s.clipboard.as_ref()?.to_document();
+    document.styles = s.clipboard_styles.as_ref().unwrap_or(&s.doc.styles).clone();
+    document.numbering = s.doc.numbering.clone();
+    crate::io::save_bytes("copy.docx", &document).ok()
+}
+
+/// The document [`copied_docx`] wrote. A Word file ends in a paragraph; the empty one after a copied table is not of the copy.
+fn docx_document(file: &str) -> Result<Document, CmdError> {
+    let bytes = super::insert::base64_decode(file).ok_or_else(|| CmdError::Params("`docx` is not base64".into()))?;
+    let mut document = crate::io::open_bytes("copy.docx", &bytes).map_err(CmdError::Failed)?;
+    let empty = |block: &Block| matches!(block, Block::Para(para) if para.is_empty());
+    if let [.., table, last] = document.body.as_slice()
+        && matches!(**table, Block::Table(_))
+        && empty(last)
+    {
+        document.body.truncate(document.body.len() - 1);
+    }
+    Ok(document)
+}
+
 fn clipboard_content(s: &mut Session, v: &Value) -> Result<(Pasted, Arc<StyleSheet>), CmdError> {
+    if let Some(file) = p::str(v, "docx") {
+        let document = docx_document(file)?;
+        let styles = document.styles.clone();
+        return Ok((Pasted::Fragment(adopt(s, document)), styles));
+    }
     if matches_session_clipboard(s, v)
         && let Some(f) = &s.clipboard
     {
