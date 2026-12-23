@@ -150,6 +150,17 @@ fn substitutes_by_name(family: &str) -> (&'static [&'static str], bool) {
         "DejaVu Serif",
         "Source Serif 4",
     ];
+    // Fonts that come with Windows and Office and have no open font of the same widths (those that
+    // do are [`METRIC_TWINS`]): an open design after theirs, then the fonts whose running text is
+    // nearest in width (weighed by how often English uses each letter: 1 % away at most, Trebuchet
+    // MS and Garamond 3 %), so lines and pages end about where Word ends them.
+    const WIDE_SANS: &[&str] = &["DejaVu Sans", "Noto Sans", "Open Sans", "Arial", "Liberation Sans", "Source Sans 3"];
+    const TREBUCHET: &[&str] = &["Fira Sans", "Open Sans", "Noto Sans", "Arial", "Liberation Sans", "Source Sans 3"];
+    const COMIC: &[&str] = &["Comic Relief", "Comic Neue", "Open Sans", "Noto Sans", "Arial", "Liberation Sans", "Source Sans 3"];
+    const GARAMOND: &[&str] = &["EB Garamond", "Times New Roman", "Liberation Serif", "Caladea", "Noto Serif", "DejaVu Serif", "Source Serif 4"];
+    const GEORGIA: &[&str] =
+        &["P052", "TeX Gyre Pagella", "Palatino Linotype", "Palatino", "Caladea", "Noto Serif", "DejaVu Serif", "Source Serif 4"];
+    const TIMES_LIKE: &[&str] = &["Times New Roman", "Liberation Serif", "Tinos", "Times", "Source Serif 4"];
     let f = family.to_ascii_lowercase();
     if is_thai_serif(&f) {
         return (THAI_SERIF, true);
@@ -179,6 +190,21 @@ fn substitutes_by_name(family: &str) -> (&'static [&'static str], bool) {
         "times new roman" | "times" => (TIMES, true),
         "courier new" | "courier" | "consolas" | "lucida console" | "cascadia code" | "cascadia mono" => (MONO, true),
         "symbol" | "wingdings" | "wingdings 2" | "wingdings 3" | "segoe ui symbol" | "webdings" => (SYMBOL, true),
+        "verdana" | "lucida sans" | "lucida sans unicode" | "lucida grande" | "bitstream vera sans" => (WIDE_SANS, true),
+        "century gothic" | "itc avant garde gothic" | "urw gothic" | "urw gothic l" | "tex gyre adventor" => (WIDE_SANS, true),
+        "trebuchet ms" => (TREBUCHET, true),
+        "comic sans ms" => (COMIC, true),
+        "garamond" => (GARAMOND, true),
+        "georgia" => (GEORGIA, true),
+        "tahoma" | "segoe ui" | "microsoft sans serif" | "ms sans serif" => (ARIAL_UNICODE, true),
+        "arial narrow" | "helvetica narrow" | "liberation sans narrow" | "nimbus sans narrow" => (SANS, true),
+        "bookman old style" | "itc bookman" | "urw bookman" | "urw bookman l" | "bookman urw" | "tex gyre bonum" => (SERIF, true),
+        "century schoolbook" | "new century schoolbook" | "century schoolbook l" | "c059" | "tex gyre schola" => (SERIF, true),
+        // The names StarOffice and the URW fonts gave their Arial, Times New Roman and Courier New.
+        "albany" | "albany amt" | "nimbus sans" | "nimbus sans l" | "tex gyre heros" => (ARIAL_UNICODE, true),
+        "thorndale" | "thorndale amt" | "nimbus roman" | "nimbus roman no9 l" | "tex gyre termes" => (TIMES_LIKE, true),
+        "cumberland" | "cumberland amt" | "nimbus mono l" | "nimbus mono ps" | "tex gyre cursor" | "bitstream vera sans mono" => (MONO, true),
+        "bitstream vera serif" | "monotype corsiva" | "itc zapf chancery" | "zapf chancery" => (TIMES_LIKE, true),
         // Serif faces with no open clone of their own: the generic serif list, as for any font.
         _ if KNOWN_SERIFS.contains(&f.as_str()) => (SERIF, false),
         _ if is_mono_name(family) => (MONO, false),
@@ -289,6 +315,35 @@ pub fn symbol_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
     (resolved.substituted || one_em(line_metrics(&resolved.face), resolved.face.upem)).then_some(m)
 }
 
+/// Ascent and descent (em) of the fonts of Windows and Office that aren't open fonts, as their own
+/// files say them (2048 units to the em). Where one isn't installed its text is drawn in another
+/// font ([`substitutes_by_name`]), whose lines are as tall as that one's: with these they keep the
+/// height they have in Word, and a page the number of its lines.
+const OFFICE_LINES: &[(&str, f64, f64)] = &[
+    ("verdana", 2059.0, 430.0),
+    ("tahoma", 2049.0, 423.0),
+    ("segoe ui", 2210.0, 514.0),
+    ("trebuchet ms", 1923.0, 455.0),
+    ("georgia", 1878.0, 449.0),
+    ("garamond", 1765.0, 539.0),
+    ("century gothic", 2059.0, 451.0),
+    ("arial narrow", 1916.0, 434.0),
+    ("arial black", 2254.0, 634.0),
+    ("impact", 2066.0, 432.0),
+    ("comic sans ms", 2257.0, 597.0),
+    ("lucida sans unicode", 2246.0, 901.0),
+];
+
+/// The (ascent, descent) in em of a line in a font of [`OFFICE_LINES`] that is drawn in another
+/// one because it isn't installed.
+pub fn missing_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
+    if !resolved.substituted {
+        return None;
+    }
+    let name = family.split(';').map(str::trim).find(|f| !f.is_empty()).map(charset_base_family)?;
+    OFFICE_LINES.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)).map(|(_, ascent, descent)| (ascent / 2048.0, descent / 2048.0))
+}
+
 /// Is a line's (ascent, descent) one `upem` em tall?
 fn one_em((ascent, descent): (f64, f64), upem: f64) -> bool {
     upem > 0.0 && ((ascent + descent) / upem - 1.0).abs() < 0.005
@@ -345,6 +400,18 @@ const METRIC_TWINS: &[&[&str]] = &[
     &["Calibri", "Carlito"],
     &["Cambria", "Caladea"],
     &["Palatino Linotype", "Palatino", "Book Antiqua", "TeX Gyre Pagella", "P052", "URW Palladio L", "Palladio"],
+    // The other fonts Monotype drew for Windows to the widths of the PostScript ones, and the open
+    // copies of those (fontconfig's list of metric aliases has them too).
+    &["Century Gothic", "ITC Avant Garde Gothic", "URW Gothic", "URW Gothic L", "TeX Gyre Adventor"],
+    &["Bookman Old Style", "ITC Bookman", "URW Bookman", "URW Bookman L", "Bookman URW", "TeX Gyre Bonum"],
+    &["Century Schoolbook", "New Century Schoolbook", "C059", "Century Schoolbook L", "TeX Gyre Schola"],
+    &["Monotype Corsiva", "ITC Zapf Chancery", "Z003", "URW Chancery L", "TeX Gyre Chorus"],
+    &["Arial Narrow", "Liberation Sans Narrow", "Helvetica Narrow", "Nimbus Sans Narrow", "TeX Gyre Heros Cn"],
+    &["Georgia", "Gelasio"],
+    &["Segoe UI", "Selawik"],
+    &["Bitstream Vera Sans", "DejaVu Sans"],
+    &["Bitstream Vera Serif", "DejaVu Serif"],
+    &["Bitstream Vera Sans Mono", "DejaVu Sans Mono"],
     &["TH Sarabun New", "TH SarabunPSK"],
 ];
 
@@ -1068,7 +1135,7 @@ mod tests {
             assert!(pos("Palatino") < pos("Caladea") && pos("TeX Gyre Pagella") < pos("Times New Roman"), "{name}");
         }
         // Other serif families are unchanged.
-        assert_eq!(substitutes("Georgia").first(), Some(&"Caladea"));
+        assert_eq!(substitutes("Constantia").first(), Some(&"Caladea"));
         // Charset aliases are the font itself, so they substitute like it.
         assert_eq!(charset_base_family("Times New Roman Cyr"), "Times New Roman");
         assert_eq!(charset_base_family("Arial CYR"), "Arial");
@@ -1077,6 +1144,54 @@ mod tests {
         assert_eq!(charset_base_family("Cyr"), "Cyr");
         assert_eq!(charset_base_family("Calibri"), "Calibri");
         assert_eq!(substitutes(charset_base_family("Times New Roman Cyr")), substitutes("Times New Roman"));
+    }
+
+    #[test]
+    fn office_fonts_are_drawn_in_open_ones_as_wide() {
+        let db = FontDb::global();
+        for (family, open) in [
+            ("Century Gothic", "URW Gothic"),
+            ("Bookman Old Style", "URW Bookman"),
+            ("Century Schoolbook", "C059"),
+            ("Arial Narrow", "Nimbus Sans Narrow"),
+            ("Monotype Corsiva", "Z003"),
+            ("Bitstream Vera Sans", "DejaVu Sans"),
+        ] {
+            assert!(metric_compatible(family, open) && has_named_substitutes(family), "{family}");
+            assert!(
+                db.has_family(family) || !db.has_family(open) || metric_compatible(family, &resolve(family, false, false).face.family),
+                "{family}"
+            );
+        }
+        for (family, open) in [
+            ("Verdana", "DejaVu Sans"),
+            ("Tahoma", "Arial"),
+            ("Segoe UI", "Arial"),
+            ("Georgia", "P052"),
+            ("Thorndale", "Times New Roman"),
+            ("Albany", "Arial"),
+        ] {
+            assert!(substitutes_by_name(family) == (substitutes(family), true) && substitutes(family).first() == Some(&open), "{family}");
+        }
+        // Fonts nobody knows are still drawn as Word draws a missing one.
+        assert!(!has_named_substitutes("Verdana MT") && !has_named_substitutes("Calibri"));
+    }
+
+    #[test]
+    fn a_missing_office_font_keeps_the_height_of_its_lines() {
+        for (family, line) in
+            [("Verdana", 1.215), ("Tahoma", 1.207), ("Segoe UI", 1.330), ("Georgia", 1.136), ("Century Gothic", 1.226), ("verdana CE", 1.215)]
+        {
+            let mut r = resolve(family, false, false);
+            r.substituted = true;
+            let (ascent, descent) = missing_line(family, &r).unwrap();
+            assert!((ascent + descent - line).abs() < 0.001, "{family}: {}", ascent + descent);
+            r.substituted = false;
+            assert_eq!(missing_line(family, &r), None, "{family} is there");
+        }
+        let mut r = resolve("Calibri", false, false);
+        r.substituted = true;
+        assert_eq!(missing_line("Calibri", &r), None);
     }
 
     /// #2702 review: an alternate counts as drawable only when one of its own substitutes is
@@ -1296,7 +1411,7 @@ mod tests {
         for f in ["Times New Roman", "Times New Roman Cyr", "Arial", "Courier New", "Palatino Linotype", "Symbol"] {
             assert!(has_named_substitutes(f), "{f}");
         }
-        for f in ["No Such Brand Font", "Cambria", "Georgia", "Brand Serif"] {
+        for f in ["No Such Brand Font", "Cambria", "Constantia", "Brand Serif"] {
             assert!(!has_named_substitutes(f), "{f}");
         }
     }
