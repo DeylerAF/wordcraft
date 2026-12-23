@@ -376,25 +376,7 @@ impl PageBuilder<'_> {
             if over.is_empty() && under.is_sorted_by_key(|(z, _)| *z) {
                 continue;
             }
-            // Where each item goes: behind the text (0), the text (1) or over it (2), and its
-            // place in the stack there. Sorting is stable: what has the same place stays in order.
-            let len = pg.items.len();
-            let mut place = vec![(1u8, 0u64); len];
-            let mut put = |start: usize, end: usize, to: (u8, u64)| {
-                place.get_mut(start..end.min(len)).into_iter().flatten().for_each(|p| *p = to);
-            };
-            let mut at = 0usize;
-            for (z, n) in under {
-                let end = at.saturating_add(*n);
-                put(at, end, (0, *z));
-                at = end;
-            }
-            for (z, r) in over.drain(..) {
-                put(r.start.saturating_add(*behind), r.end.saturating_add(*behind), (2, z));
-            }
-            let mut items: Vec<_> = std::mem::take(&mut pg.items).into_iter().enumerate().zip(place).collect();
-            items.sort_by_key(|(_, to)| *to);
-            (pg.reading, pg.items) = items.into_iter().map(|(it, _)| it).unzip();
+            (pg.reading, pg.items) = stacked(std::mem::take(&mut pg.items), under, *behind, std::mem::take(over)).unzip();
         }
     }
     /// Finish the current page: the lines between its columns, its vertical alignment and its
@@ -763,4 +745,35 @@ pub(crate) fn margin_y(f: &PageFrame) -> (f32, f32) {
 /// The page `pb` is filling, for placing floating objects on it (`mirror`: [`Ctx::mirror`]).
 pub(crate) fn page_frame<'a>(pb: &PageBuilder<'a>, mirror: bool) -> PageFrame<'a> {
     PageFrame { sect: pb.sect, margin_area: None, origin: (0.0, 0.0), number: pb.number, mirror }
+}
+
+/// The items of a page or a box in the order they are drawn, each with its place before: what is
+/// behind the text (the first `behind`, `under` saying whose they are), the text, and the objects
+/// `over` it (indices counted after the items behind the text), each layer as its objects stack.
+/// Sorting is stable: what has the same place stays in order.
+pub(crate) fn stacked(
+    items: Vec<Placed>,
+    under: &[(u64, usize)],
+    behind: usize,
+    over: Vec<(u64, std::ops::Range<usize>)>,
+) -> impl Iterator<Item = (usize, Placed)> + use<> {
+    // Where each item goes: behind the text (0), the text (1) or over it (2), and its place in
+    // the stack there.
+    let len = items.len();
+    let mut place = vec![(1u8, 0u64); len];
+    let mut put = |start: usize, end: usize, to: (u8, u64)| {
+        place.get_mut(start..end.min(len)).into_iter().flatten().for_each(|p| *p = to);
+    };
+    let mut at = 0usize;
+    for (z, n) in under {
+        let end = at.saturating_add(*n);
+        put(at, end, (0, *z));
+        at = end;
+    }
+    for (z, r) in over {
+        put(r.start.saturating_add(behind), r.end.saturating_add(behind), (2, z));
+    }
+    let mut items: Vec<_> = items.into_iter().enumerate().zip(place).collect();
+    items.sort_by_key(|(_, to)| *to);
+    items.into_iter().map(|(it, _)| it)
 }

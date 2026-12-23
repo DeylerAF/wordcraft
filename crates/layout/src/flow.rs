@@ -39,7 +39,7 @@ pub(crate) fn place_para(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, blo
         p.section.is_none()
             && ctx.quiet_marks.binary_search(&block).is_err()
             && ctx.stacked_marks.binary_search(&block).is_err()
-            && !ctx.doc.styles.resolve_para(&p.props).page_break_before
+            && !starts_away(ctx, p)
             && !ctx.doc.styles.resolve_para(&p.props).bidi
     });
     match goes_on {
@@ -443,7 +443,6 @@ struct Flow<'a> {
     p: &'a Paragraph,
     block: usize,
     body_top: f32,
-    width: f32,
     label: Option<(String, Level)>,
     /// Where it was expected to start; floats anchored here are placed again if it starts elsewhere.
     guess: f32,
@@ -457,7 +456,7 @@ struct Flow<'a> {
     float_rects: HashMap<usize, AnchoredFloat>,
     pl: Arc<ParaLayout>,
     rel: Vec<para::Exclusion>,
-    /// The page its fields were laid out for, and the width.
+    /// The page its fields were laid out for, and the width its lines and its box have.
     laid_page: u32,
     laid_width: f32,
     /// The anchor paragraph's top (above its space before) the floats were placed from.
@@ -503,7 +502,6 @@ impl<'a> Flow<'a> {
         pb.fresh(if rp.bidi { (trailing, leading) } else { (leading, trailing) })
     }
     fn new(ctx: &mut Ctx, pb: &mut PageBuilder, p: &'a Paragraph, (block, body_top): (usize, f32)) -> Self {
-        let width = pb.col_w();
         // Floating objects anchored here join the page's wrap areas before the text is laid out; if
         // the paragraph then starts somewhere else (another column or page, or contextual spacing
         // drops its space before), they are placed again there.
@@ -524,7 +522,6 @@ impl<'a> Flow<'a> {
             p,
             block,
             body_top,
-            width,
             label,
             guess,
             space_applied: space_before,
@@ -997,7 +994,7 @@ impl<'a> Flow<'a> {
         {
             edges.up = (y - end).max(0.0);
         }
-        let end = push_para(&mut items, (StoryRef::Body, &[self.block as u32]), &self.pl, (l0, l1), (x, y), self.width, edges);
+        let end = push_para(&mut items, (StoryRef::Body, &[self.block as u32]), &self.pl, (l0, l1), (x, y), self.laid_width, edges);
         pb.para_end = Some((pb.pages.len(), pb.col, end));
         // Late floats whose anchor line came here after all are placed with these lines.
         self.late.piece = (pb.pages.len(), pb.col);
@@ -1009,7 +1006,7 @@ impl<'a> Flow<'a> {
         // Pictures, shapes and text boxes in these lines (web view: floats placed by this piece).
         let at = ObjFrame {
             page: Some(PageFrame { sect: pb.sect, margin_area: None, origin: (0.0, 0.0), number: pb.number, mirror: ctx.mirror }),
-            col: (x, self.width),
+            col: (x, self.laid_width),
             para_y: if pb.web { y } else { self.anchor_y },
             table_chr: None,
             pinned: None,
@@ -1101,7 +1098,7 @@ impl<'a> Flow<'a> {
     /// Unequal columns: the text after a column break is broken for its own column's width (Word),
     /// not the width of the column it started in.
     fn rewidth_after_column_break(&mut self, ctx: &mut Ctx, pb: &mut PageBuilder) {
-        if (pb.col_w() - self.width).abs() <= 0.5 {
+        if (pb.col_w() - self.laid_width).abs() <= 0.5 {
             return;
         }
         let Some(resume) = self.pl.lines.get(self.l0).map(|l| l.start) else { return };
@@ -1339,6 +1336,9 @@ fn place_para_in_flow(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block:
     let broke_before = f.pl.rp.page_break_before && !pb.at_page_top() && !pb.web;
     if broke_before {
         pb.new_page(block, body_top);
+    } else if para::starts_column(ctx.doc, p) && !pb.at_top() && !pb.web {
+        pb.col_break_page = Some(pb.pages.len().saturating_sub(1));
+        pb.advance(block, body_top);
     }
     let section_top = pb.top;
     let before = f.gap_before(ctx, pb, broke_before);
@@ -1619,7 +1619,7 @@ fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, prev: PrevGap, new_p
         counters.section_break(&ctx.doc.numbering);
     }
     match ctx.doc.body.get(block + 1).map(|b| &**b) {
-        Some(Block::Para(p)) if !in_page_frame(ctx, p) && ctx.doc.styles.resolve_para(&p.props).page_break_before => 0.0,
+        Some(Block::Para(p)) if !in_page_frame(ctx, p) && starts_away(ctx, p) => 0.0,
         _ => chain_room(ctx, block + 1, width, Some(prev), new_page, counters, room).unwrap_or(room),
     }
 }
@@ -1662,7 +1662,7 @@ fn chain_room(
             Some(Block::Para(p)) => {
                 // Keep list indents and label metrics without consuming the document counters.
                 let rp = ctx.doc.styles.resolve_para(&p.props);
-                if block > first && rp.page_break_before {
+                if block > first && (rp.page_break_before || para::starts_column(ctx.doc, p)) {
                     return Some(total);
                 }
                 let label = p
@@ -1795,8 +1795,7 @@ fn chain_overflows(ctx: &mut Ctx, block: usize, width: f32, new_page: bool, room
 fn chain_starts_at(ctx: &Ctx, block: usize) -> bool {
     let body = &ctx.doc.body;
     // A frame placed at its page position starts no page, whatever its page break before says.
-    let starts_page =
-        body.get(block).and_then(|b| b.as_para()).is_some_and(|p| !in_page_frame(ctx, p) && ctx.doc.styles.resolve_para(&p.props).page_break_before);
+    let starts_page = body.get(block).and_then(|b| b.as_para()).is_some_and(|p| !in_page_frame(ctx, p) && starts_away(ctx, p));
     let kept_before = body[..block.min(body.len())]
         .iter()
         .rev()
@@ -1806,12 +1805,17 @@ fn chain_starts_at(ctx: &Ctx, block: usize) -> bool {
     starts_page || !kept_before
 }
 
+/// Whether `p` starts a page or a column by itself, away from the paragraph before it.
+fn starts_away(ctx: &Ctx, p: &Paragraph) -> bool {
+    ctx.doc.styles.resolve_para(&p.props).page_break_before || para::starts_column(ctx.doc, p)
+}
+
 /// Whether `p`'s text holds a page or column break the layout shows (not hidden or a hidden
 /// deletion, and not in the web views): then it isn't kept with the next, and the chain ends there
 /// ([`holds_break`] finds the same in its layout).
 fn holds_page_break(ctx: &Ctx, p: &Paragraph) -> bool {
     !web_view(ctx)
-        && p.text.char_indices().any(|(i, c)| {
+        && p.text.char_indices().skip(usize::from(para::starts_column(ctx.doc, p))).any(|(i, c)| {
             matches!(c, wordcraft_doc::para::PAGE_BREAK | wordcraft_doc::para::COLUMN_BREAK) && {
                 let rc = ctx.doc.styles.resolve_char_in(p.props.style.as_deref(), None, p.props_of_char(i));
                 !para::left_out(ctx.doc, &rc, ctx.opts.show_hidden, ctx.opts.hides_deleted(StoryRef::Body))

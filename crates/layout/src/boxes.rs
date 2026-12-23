@@ -4,7 +4,7 @@ use super::floats::{
     place_objects, rel_exclusions, wrap_area,
 };
 use super::flow::again;
-use super::page::{PageFrame, margin_y};
+use super::page::{PageFrame, margin_y, stacked};
 use super::placed::Placed;
 use super::table_flow::below;
 use super::{
@@ -269,8 +269,10 @@ pub(crate) fn layout_box(ctx: &mut Ctx, input: BoxInput<'_>) -> BoxLayout {
     let allow_same_style_space =
         in_cell && ctx.doc.settings.allow_space_of_same_style_in_table && matches!(ctx.doc.settings.effective_compat_mode(), 11 | 12 | 14);
     let mut items = Vec::new();
-    // Pictures behind the text go first; `behind` counts them.
+    // Pictures behind the text go first; `behind` counts them, `under` says whose they are and
+    // `over` which items the objects over the text have, counted after them.
     let mut behind = 0;
+    let (mut under, mut over): (Vec<(u64, usize)>, Vec<(u64, std::ops::Range<usize>)>) = Default::default();
     // Wrap areas of the box's floating objects.
     let mut excl: Vec<WrapArea> = Vec::new();
     // Areas of the box's floating tables, which other floating tables may have to avoid.
@@ -464,6 +466,13 @@ pub(crate) fn layout_box(ctx: &mut Ctx, input: BoxInput<'_>) -> BoxLayout {
                             depth,
                         },
                     );
+                    let mut from = items.len().saturating_sub(behind);
+                    over.extend(front.order.into_iter().map(|(z, n)| {
+                        let start = from;
+                        from = from.saturating_add(n);
+                        (z, start..from)
+                    }));
+                    under.extend(back.order);
                     let (back, front) = (back.items, front.items);
                     for placed in back.iter().chain(front.iter()) {
                         if let Placed::Object { rect, spin, wrap, .. } = placed
@@ -514,6 +523,11 @@ pub(crate) fn layout_box(ctx: &mut Ctx, input: BoxInput<'_>) -> BoxLayout {
                 }
             }
         }
+    }
+    // The objects over the text are over all of it, as on a page: the shading and the lines of the
+    // paragraphs after their anchor would cover them. A cell's go with its row.
+    if !in_cell && !(over.is_empty() && under.is_sorted_by_key(|(z, _)| *z)) {
+        items = stacked(items, &under, behind, over).map(|(_, item)| item).collect();
     }
     y = y.max(legacy_header_reach(y, &legacy_reach));
     let floats_bottom = float_tables.iter().map(|r| r.bottom()).fold(float_objects_bottom, f32::max);

@@ -317,7 +317,11 @@ impl<'a> Builder<'a> {
                 let k = face.upem / r.face.upem.max(1.0);
                 (a * k, d * k)
             }
-            None => wordcraft_fonts::word::line_metrics(&face),
+            // A font of Windows or Office drawn in another keeps the height of its own lines.
+            None => match wordcraft_fonts::word::missing_line(&rc.font, &r).filter(|_| face.id() == r.face.id()) {
+                Some((a, d)) => (a * face.upem, d * face.upem),
+                None => wordcraft_fonts::word::line_metrics(&face),
+            },
         };
         // A small-caps piece is drawn at 80% but measured for the line at the full size: a Small
         // Caps line is as tall as without Small Caps, as in Word (#7063).

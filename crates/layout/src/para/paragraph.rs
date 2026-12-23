@@ -101,6 +101,13 @@ fn is_special(c: char) -> bool {
     matches!(c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r')
 }
 
+/// Whether paragraph `p` of an OpenDocument text goes to the next column whole: the column break
+/// at its start is the one its file says it has before it (`fo:break-before`). In a Word document a
+/// break is a character of the text, and what is before it is a line of the paragraph.
+pub(crate) fn starts_column(doc: &Document, p: &Paragraph) -> bool {
+    doc.settings.odf.is_some() && p.text.starts_with(COLUMN_BREAK)
+}
+
 /// The paragraph's formatting: its style's, the table's and the list level's indents.
 fn paragraph_props(p: &Paragraph, env: &ParaEnv) -> ResolvedPara {
     let doc = env.doc;
@@ -346,6 +353,8 @@ impl<'a> Shaped<'a> {
             // Word ignores explicit page breaks in cells, preserving their source offsets.
             PAGE_BREAK if cx.env.table.is_some() => self.push(slot, ClKind::Marker, 0.0, 0.0),
             PAGE_BREAK => self.push(slot, ClKind::PageBreak, 0.0, 0.0),
+            // The paragraph's own break before it, which the flow makes.
+            COLUMN_BREAK if slot.start == 0 && starts_column(cx.env.doc, cx.p) => self.push(slot, ClKind::Marker, 0.0, 0.0),
             COLUMN_BREAK => self.push(slot, ClKind::ColumnBreak, 0.0, 0.0),
             _ => {
                 let k = self.obj_index;
