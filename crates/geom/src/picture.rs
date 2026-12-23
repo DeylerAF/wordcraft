@@ -207,6 +207,44 @@ pub fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// The resolution, in whole dots an inch across and down, a PNG (`pHYs`) or a JPEG (JFIF) records, when it
+/// records a plausible one.
+pub fn density(bytes: &[u8]) -> Option<(f32, f32)> {
+    // whole ones: a PNG has its dots in a metre, so 96 an inch reads as 95.9866
+    let dots = |number: f64| (10.0..=10_000.0).contains(&number).then_some(number.round() as f32);
+    let short = |at: usize| Some(f64::from(u16::from_be_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?)));
+    let long = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut at = 8_usize;
+        for _ in 0..64 {
+            match bytes.get(at.checked_add(4)?..at.checked_add(8)?)? {
+                b"pHYs" => {
+                    let metre = |at: usize| dots(f64::from(long(at)?) * 0.0254);
+                    return Some((metre(at + 8)?, metre(at + 12)?)).filter(|_| bytes.get(at + 16) == Some(&1));
+                }
+                b"IDAT" | b"IEND" => return None,
+                _ => at = at.checked_add(12)?.checked_add(long(at)? as usize)?,
+            }
+        }
+        return None;
+    }
+    if !bytes.starts_with(&[0xFF, 0xD8]) || bytes.get(6..11) != Some(b"JFIF\0") {
+        return None;
+    }
+    let unit = match bytes.get(13)? {
+        1 => 1.0,
+        2 => 2.54,
+        _ => return None,
+    };
+    Some((dots(short(14)? * unit)?, dots(short(16)? * unit)?))
+}
+
+/// The size in points of a raster picture `width` by `height` pixels: at the resolution it records, or 96 ppi.
+pub fn natural_size(bytes: &[u8], width: u32, height: u32) -> (f32, f32) {
+    let (across, down) = density(bytes).unwrap_or((96.0, 96.0));
+    (width as f32 * 72.0 / across, height as f32 * 72.0 / down)
+}
+
 /// Guess the raster [`ImageFormat`] from magic bytes.
 pub fn guess_format(bytes: &[u8]) -> Option<ImageFormat> {
     detect(bytes).and_then(from_codec_format)
@@ -494,6 +532,32 @@ fn tiff_compression(bytes: &[u8]) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The chunk of a PNG that says 192 dots an inch.
+    const DENSE: [u8; 21] = [0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 29, 135, 0, 0, 29, 135, 1, 143, 229, 241, 101];
+
+    #[test]
+    fn a_picture_has_the_size_its_resolution_gives_it() {
+        let img = image::DynamicImage::from(image::RgbImage::new(40, 20));
+        let png = encode_format(&img, ImageFormat::Png).unwrap();
+        assert_eq!((density(&png), natural_size(&png, 40, 20)), (None, (30.0, 15.0)));
+        let dense = [&png[..33], &DENSE, &png[33..]].concat();
+        assert_eq!((density(&dense), natural_size(&dense, 40, 20)), (Some((192.0, 192.0)), (15.0, 7.5)));
+        // dots of no unit only say how wide a dot is for its height
+        let mut shape = dense.clone();
+        shape[33 + 16] = 0;
+        assert_eq!(density(&shape), None);
+        let mut jpeg = encode_jpeg(&[0; 40 * 20 * 3], 40, 20, 90).unwrap();
+        assert_eq!(jpeg.get(6..11), Some(b"JFIF\0".as_slice()));
+        jpeg[13..18].copy_from_slice(&[1, 0, 144, 0, 72]);
+        assert_eq!((density(&jpeg), natural_size(&jpeg, 40, 20)), (Some((144.0, 72.0)), (20.0, 20.0)));
+        jpeg[13..18].copy_from_slice(&[2, 0, 0, 0, 0]);
+        assert_eq!(density(&jpeg), None);
+        for cut in 0..dense.len() {
+            density(&dense[..cut]);
+            density(&jpeg[..cut.min(jpeg.len())]);
+        }
+    }
 
     #[test]
     fn cmyk_jpeg_decode_charges_conversion_scratch() {

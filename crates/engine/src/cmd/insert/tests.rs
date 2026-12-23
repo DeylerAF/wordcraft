@@ -14,6 +14,21 @@ fn a_huge_picture_width_keeps_the_size_finite() {
     assert!(crate::io::open_bytes("a.json", &saved).is_ok());
 }
 
+/// A picture of 192 dots an inch is half as large as one that says nothing, and goes back to that size.
+#[test]
+fn a_picture_is_inserted_at_its_own_resolution() {
+    let img = image::DynamicImage::from(image::RgbImage::new(40, 20));
+    let png = wordcraft_geom::picture::encode_format(&img, image::ImageFormat::Png).unwrap();
+    let dense = [&png[..33], &[0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 29, 135, 0, 0, 29, 135, 1, 143, 229, 241, 101], &png[33..]].concat();
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    for (data, size) in [(&png, (30.0, 15.0)), (&dense, (15.0, 7.5))] {
+        let made = s.run("insert.picture", &json!({"data": base64_encode(data)})).unwrap();
+        assert_eq!((made["width"].as_f64().unwrap(), made["height"].as_f64().unwrap()), size);
+        let of = crate::cmd::objects::original_size(&s, made["media"].as_str().unwrap()).unwrap();
+        assert_eq!((of.w, of.h), (size.0 as f32, size.1 as f32));
+    }
+}
+
 /// A 4 × 4 RGB TIFF that says its strips are JPEG (they aren't): its header still reads.
 fn jpeg_strip_tiff() -> Vec<u8> {
     let mut t =

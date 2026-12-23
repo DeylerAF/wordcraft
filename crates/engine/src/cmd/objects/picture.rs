@@ -38,7 +38,7 @@ pub(super) fn crop(s: &mut Session, v: &Value) -> CmdResult {
     })
 }
 
-/// A picture's original size: its image's pixels at 96 ppi (the size Insert › Pictures gives it)
+/// A picture's original size: its image's pixels at the resolution it records or 96 ppi (the size Insert › Pictures gives it)
 /// or a metafile's own frame, before any crop.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OriginalSize {
@@ -56,7 +56,8 @@ pub fn original_size(s: &Session, media: &str) -> Option<OriginalSize> {
     let key = s.originals.get(media).map_or(media, String::as_str);
     let bytes = s.doc.media.get(key).or_else(|| s.doc.media.get(media))?;
     if let Some((pw, ph)) = wordcraft_render::image_size(bytes) {
-        return Some(OriginalSize { w: pw as f32 * 0.75, h: ph as f32 * 0.75, pixels: Some((pw, ph)) });
+        let (w, h) = wordcraft_geom::picture::natural_size(bytes, pw, ph);
+        return Some(OriginalSize { w, h, pixels: Some((pw, ph)) });
     }
     let (w, h, _) = wordcraft_render::metafile_size(bytes)?;
     Some(OriginalSize { w, h, pixels: None })
