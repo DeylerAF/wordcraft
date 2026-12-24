@@ -7,6 +7,7 @@
 mod fit;
 mod model_bridge;
 mod presets;
+mod scheme;
 mod vectors;
 
 pub use craft_docx::{
@@ -80,6 +81,7 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
 
     let shared = craft_docx::read_with(marked.as_deref().unwrap_or(bytes), &shared_opts)?;
     let mut doc = from_shared_model(shared)?;
+    scheme::read(bytes, &mut doc);
     doc.media.extend(vectors::read(bytes));
     Ok(doc)
 }
@@ -88,7 +90,11 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
 pub fn read_xml(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocxError> {
     let marked = std::str::from_utf8(bytes).ok().and_then(presets::mark);
     let shared = craft_docx::read_xml(marked.as_ref().map_or(bytes, |text| text.as_bytes()))?;
-    from_shared_model(shared)
+    let mut doc = from_shared_model(shared)?;
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        scheme::read_flat(text, &mut doc);
+    }
+    Ok(doc)
 }
 
 /// Write a document as `.docx`.
@@ -111,16 +117,20 @@ pub fn write_as_flattening_radios(doc: &wordcraft_doc::Document, flavor: Flavor)
 }
 
 /// A package the shared writer wrote of `doc` with what that writer doesn't know: the names of its
-/// preset shapes and the vector sources of its pictures.
+/// preset shapes, the vector sources of its pictures, the theme's format scheme and the flags of
+/// its styles.
 fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document) -> Vec<u8> {
-    vectors::write(presets::restore_package(bytes), &doc.media)
+    vectors::write(scheme::restore_package(presets::restore_package(bytes), doc), &doc.media)
 }
 
 /// Write a document as a Flat OPC XML file.
 pub fn write_flat(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
     let shared = model_bridge::to_shared_with_presets(doc)?;
     let bytes = craft_docx::write_flat(&shared)?;
-    Ok(std::str::from_utf8(&bytes).ok().and_then(presets::restore).map_or(bytes, String::into_bytes))
+    let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(bytes) };
+    let text = presets::restore(text).unwrap_or_else(|| text.to_string());
+    let text = scheme::patch_markup(&text, doc).unwrap_or(text);
+    Ok(text.into_bytes())
 }
 
 /// Write a document as Word 2003 XML.

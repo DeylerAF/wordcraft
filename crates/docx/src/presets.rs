@@ -71,7 +71,7 @@ pub(crate) fn restore_package(bytes: Vec<u8>) -> Vec<u8> {
 
 /// `bytes` with each part of markup that `change` changes; `None` when it changes none.
 /// `compression` is told whether an entry was stored uncompressed.
-fn changed_package(bytes: &[u8], change: impl Fn(&str) -> Option<String>, compression: impl Fn(bool) -> Compression) -> Option<Vec<u8>> {
+pub(crate) fn changed_package(bytes: &[u8], change: impl Fn(&str) -> Option<String>, compression: impl Fn(bool) -> Compression) -> Option<Vec<u8>> {
     let mut archive = Archive::open(bytes, LIMITS).ok()?;
     if archive.has_duplicate_names() {
         return None;
