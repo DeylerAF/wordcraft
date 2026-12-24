@@ -27,6 +27,7 @@ use wordcraft_doc::{Block, Document, Paragraph};
 
 use super::bands::SIDES;
 use super::part::{Attrs, Part, rebuilt};
+use super::places::Places;
 
 /// The styles that a document has under other names: the file's name, and the document's.
 const KINDS: [(&str, &str); 9] = [
@@ -192,9 +193,17 @@ fn read_properties(chain: &[&El], kind: bool, from_indent: bool, to: &mut ParaPr
         None if kind => to.keep_lines = to.keep_lines.map(|_| false),
         None => {}
     }
-    if kind && nearest("style:contextual-spacing").is_none() {
-        // nor is the room it leaves out between two paragraphs of its own
-        to.contextual_spacing = to.contextual_spacing.map(|_| false);
+    // the room it leaves out between two paragraphs of its own is one thing with the room above and below: a style
+    // that names one of them has what its parent says of the others no more
+    let spaced = chain
+        .iter()
+        .find(|pp| ["style:contextual-spacing", "fo:margin-top", "fo:margin-bottom", "fo:margin"].iter().any(|name| pp.attr(name).is_some()));
+    match spaced.map(|pp| pp.attr("style:contextual-spacing").is_some()) {
+        Some(true) => {}
+        Some(false) if nearest("style:contextual-spacing") == Some("true") => to.contextual_spacing = Some(false),
+        // nor is that of the look a kind has in the document
+        None if !kind => {}
+        _ => to.contextual_spacing = to.contextual_spacing.map(|_| false),
     }
     let lines = |name: &str| nearest(name).and_then(|v| v.parse::<u32>().ok());
     if let (Some(alone), _) | (None, Some(alone)) = (lines("fo:widows"), lines("fo:orphans")) {
@@ -315,7 +324,7 @@ fn unmark(doc: &mut Document) {
 
 /// The document as the shared writer is given it: a paragraph that takes the page break or the
 /// lines of its style away says so in what that writer keeps.
-pub(super) fn mark(doc: Cow<Document>) -> Cow<Document> {
+pub(super) fn mark(doc: Cow<Document>) -> Document {
     let styles = Arc::clone(&doc.styles);
     let breaks = |p: &Paragraph| p.props.page_break_before == Some(false) && of_style(&styles, p, |s| s.para.page_break_before) == Some(true);
     let shows = |b: &Borders| Borders { between: None, inside_v: None, ..*b }.any_visible();
@@ -345,7 +354,7 @@ pub(super) fn mark(doc: Cow<Document>) -> Cow<Document> {
             p.props.tabs.get_or_insert_default().push(TabStop { pos: MARK, align: TabAlign::Left, leader: TabLeader::None });
         }
     });
-    Cow::Owned(out)
+    out
 }
 
 /// What the style of a paragraph, or the nearest it comes from, says.
@@ -353,11 +362,11 @@ fn of_style<T>(styles: &StyleSheet, p: &Paragraph, what: impl Fn(&Style) -> Opti
     styles.chain(p.props.style.as_deref()?).into_iter().rev().find_map(what)
 }
 
-/// A package that the shared writer made with what it left out of the styles.
-pub(super) fn write(bytes: Vec<u8>, doc: &Document) -> Vec<u8> {
+/// A package that the shared writer made with what it left out of the styles, and its tables where they stand.
+pub(super) fn write(bytes: Vec<u8>, doc: &Document, places: &Places) -> Vec<u8> {
     let dressed = |name: &str| {
         let part = Package::open(&bytes, &Limits::DEFAULT).and_then(|mut p| p.read(name)).ok().flatten()?;
-        dress(std::str::from_utf8(&part).ok()?, doc)
+        dress(std::str::from_utf8(&part).ok()?, doc, places)
     };
     let new = [("styles.xml", dressed("styles.xml")), ("content.xml", dressed("content.xml"))];
     if new.iter().all(|(_, xml)| xml.is_none()) {
@@ -383,7 +392,7 @@ struct Written {
 }
 
 /// The XML of a part with what the shared writer left out; `None` when it left out nothing.
-fn dress(xml: &str, doc: &Document) -> Option<String> {
+fn dress(xml: &str, doc: &Document, places: &Places) -> Option<String> {
     let mut part = Part::new(xml);
     let names = Canonical::new(NAMESPACES);
     let options = Options::canonical(&names);
@@ -398,6 +407,7 @@ fn dress(xml: &str, doc: &Document) -> Option<String> {
                 match (name.as_ref(), &mut style) {
                     ("office:body", _) => break,
                     ("office:styles", _) => named = true,
+                    ("style:table-properties", _) => places.dress(&attrs, &at, &mut part),
                     ("text:list-level-style-number" | "text:outline-level-style", _) => {
                         let mut end = attrs.owned("style:num-suffix").unwrap_or_default();
                         label = super::lists::take_followed(&mut end);

@@ -29,6 +29,7 @@ use super::frames::Frames;
 use super::lists::{Counting, DIGIT, Item, LEVELS, Level, Levels, digit_of, followed_as};
 use super::looks::{MARK, NO_LINES, Says, Start, scale_double_lines};
 use super::part::{Attrs, Part, named_as_today, named_as_usual, names_what_is_put_in, rebuilt, usual_prefixes};
+use super::places::Places;
 
 /// The margin of a page that names none.
 pub(super) const PAGE_MARGIN: &str = "2cm";
@@ -65,14 +66,24 @@ const ASSUMED_OFF: &str = "AddFrameOffsets AddVerticalFrameOffsets ApplyParagrap
     TableRowKeep TreatSingleColumnBreakAsPageBreak UnbreakableNumberings UnxForceZeroExtLeading UseFormerLineSpacing \
     UseFormerObjectPositioning UseFormerTextWrapping UseOldNumbering UseOldPrinterMetrics UseVariableWidthNBSP";
 
-/// A package with what its settings, its styles and its text leave open settled, `None` when there
-/// is nothing to settle, and its `styles.xml` as it is then.
-pub(super) fn package(bytes: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
+/// A file settled.
+#[derive(Default)]
+pub(super) struct Settled {
+    /// The package with what its settings, its styles and its text leave open; `None` when there is nothing
+    /// to settle.
+    pub(super) package: Option<Vec<u8>>,
+    /// Its `styles.xml` as it is then.
+    pub(super) styles: Vec<u8>,
+    /// Where its tables stand.
+    pub(super) places: Places,
+}
+
+pub(super) fn package(bytes: &[u8]) -> Settled {
     let part = |name: &str| Package::open(bytes, &Limits::DEFAULT).and_then(|mut p| p.read(name)).ok().flatten().unwrap_or_default();
     let (mut styles, mut content, own) = (part("styles.xml"), part("content.xml"), part("settings.xml"));
     // a file that cannot be read, or not without its password, is the shared reader's to refuse
     if content.is_empty() {
-        return (None, styles);
+        return Settled { styles, ..Settled::default() };
     }
     let renamed = [&mut styles, &mut content].map(|part| {
         let today = named_as_today(part);
@@ -87,9 +98,9 @@ pub(super) fn package(bytes: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
         settings.settled = std::str::from_utf8(own).ok().map(str::to_string);
     }
     let mut pictures = |path: &str| Some(part(path.trim_start_matches("./"))).filter(|b| !b.is_empty());
-    let changed = match (std::str::from_utf8(&styles), std::str::from_utf8(&content)) {
+    let (changed, places) = match (std::str::from_utf8(&styles), std::str::from_utf8(&content)) {
         (Ok(styles), Ok(content)) => settle(&[styles, content], &settings, &mut pictures).unwrap_or_default(),
-        _ => Vec::new(),
+        _ => Default::default(),
     };
     let mut changed = changed.into_iter();
     let mut new_of = |part: &[u8], renamed: bool| {
@@ -98,14 +109,14 @@ pub(super) fn package(bytes: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
     };
     let new = [("styles.xml", new_of(&styles, renamed[0])), ("content.xml", new_of(&content, renamed[1])), ("settings.xml", settings.settled)];
     if new.iter().all(|(_, xml)| xml.is_none()) {
-        return (None, styles);
+        return Settled { styles, ..Settled::default() };
     }
     match rebuilt(bytes, &new, false) {
         Some(package) => {
             let [(_, settled), ..] = new;
-            (Some(package), settled.map_or(styles, String::into_bytes))
+            Settled { package: Some(package), styles: settled.map_or(styles, String::into_bytes), places }
         }
-        None => (None, styles),
+        None => Settled { styles, ..Settled::default() },
     }
 }
 
@@ -190,8 +201,9 @@ fn settings(xml: &str) -> Option<Set> {
 }
 
 /// The parts of a file (its styles, then its text) settled, each `None` where nothing changes in
-/// it. `None` for them all where a part cannot be read, or names things in prefixes of its own.
-fn settle(parts: &[&str], settings: &Set, pictures: &mut Pictures) -> Option<Vec<Option<String>>> {
+/// it, and where its tables stand. `None` for them all where a part cannot be read, or names things in
+/// prefixes of its own.
+fn settle(parts: &[&str], settings: &Set, pictures: &mut Pictures) -> Option<(Vec<Option<String>>, Places)> {
     let mut parts: Vec<Part> = parts.iter().map(|text| Part::new(text)).collect();
     let mut known = Known { no_first: settings.no_first, tabs_from_margin: settings.tabs_from_margin, ..Known::default() };
     for i in 0..parts.len() {
@@ -224,7 +236,7 @@ fn settle(parts: &[&str], settings: &Set, pictures: &mut Pictures) -> Option<Vec
         reading.finish(&mut parts);
     }
     known.frames.finish(&mut parts);
-    Some(parts.into_iter().map(Part::done).collect())
+    Some((parts.into_iter().map(Part::done).collect(), known.places))
 }
 
 /// A size of letters: points, or a share of the size of the style's parent.
@@ -311,6 +323,7 @@ pub(super) struct Known {
     /// Is there a named style with something that its paragraphs have to say themselves?
     passes_down: bool,
     frames: Frames,
+    places: Places,
 }
 
 impl Known {
@@ -460,6 +473,8 @@ struct Reading {
     numbered: [bool; LEVELS],
     /// The paragraph style being read, and its name; the default one has none.
     para: Option<(Option<String>, Para)>,
+    /// Is the style being read one of a table?
+    table: bool,
     /// Where the automatic styles end: the end tag, or the whole of an empty element.
     automatic_end: Option<Range<usize>>,
     body: bool,
@@ -506,6 +521,8 @@ impl Reading {
                 }
             }
             "style:style" | "style:default-style" if attrs.get("style:family") == Some("paragraph") => self.start_style(name, attrs, at),
+            "style:style" | "style:default-style" => self.table = name == "style:style" && attrs.get("style:family") == Some("table"),
+            "style:table-properties" if self.table => known.places.settle(attrs, at, part),
             "style:paragraph-properties" => {
                 if let Some((_, para)) = &mut self.para {
                     para.margins = SIDES.map(|side| attrs.length(&format!("fo:margin-{side}")));

@@ -15,6 +15,7 @@ mod frames;
 mod lists;
 mod looks;
 mod part;
+mod places;
 mod settle;
 #[cfg(test)]
 mod tests;
@@ -26,12 +27,12 @@ const MIN_TEXT_ROOM: f32 = 36.0;
 
 /// A shared document opened as a WordCraft one, the bands of its headers and footers as tall as
 /// LibreOffice has them ([`take_spacing`]), its pages keeping the text room they leave
-/// ([`keep_section_room`]), its text in the font its file says ([`fixed_font`]) and its styles
-/// with all that the file's say ([`looks::read`]). `styles` is the file's `styles.xml`.
-fn from_shared(shared: craft_wordmodel::Document, styles: &[u8]) -> Result<Document, String> {
+/// ([`keep_section_room`]), its text in the font its file says ([`fixed_font`]), its tables where
+/// they stand ([`places`]) and its styles with all that the file's say ([`looks::read`]).
+fn from_shared(shared: craft_wordmodel::Document, settled: &settle::Settled) -> Result<Document, String> {
     let mut doc = wordcraft_docx::from_shared_model(shared).map_err(|e| e.to_string())?;
     let names = craft_xml::Canonical::new(craft_odf::NAMESPACES);
-    let root = craft_xml::Options::canonical(&names).parse(styles).ok();
+    let root = craft_xml::Options::canonical(&names).parse(&settled.styles).ok();
     let spacings = root.as_ref().map(dynamic_spacings).unwrap_or_default();
     each_section(&mut doc, &mut |sec| {
         take_spacing(sec, &spacings);
@@ -41,7 +42,10 @@ fn from_shared(shared: craft_wordmodel::Document, styles: &[u8]) -> Result<Docum
         Arc::make_mut(&mut doc.styles).default_chr.font = Some(font);
     }
     lists::read(&mut doc);
-    each_table(&mut doc, &|table| _ = table.props.cell_margins.get_or_insert([0.0; 4]));
+    each_table(&mut doc, &mut |table, _| {
+        table.props.cell_margins.get_or_insert([0.0; 4]);
+        settled.places.read(table);
+    });
     if let Some(root) = &root {
         looks::read(&mut doc, root);
     }
@@ -130,13 +134,14 @@ fn take_spacing(sec: &mut SectionProps, spacings: &[Spacing]) {
     }
 }
 
-/// Runs `change` on every table of a document. A cell of a file that says nothing of the room
-/// inside it has none, where one of Word's has a little; the ones that do say it keep theirs.
-fn each_table(doc: &mut Document, change: &dyn Fn(&mut Table)) {
-    fn walk(blocks: &mut [Arc<Block>], change: &dyn Fn(&mut Table), depth: usize) {
+/// Runs `change` on every table of a document, with how many tables it stands in. A cell of a file
+/// that says nothing of the room inside it has none, where one of Word's has a little; the ones that
+/// do say it keep theirs.
+fn each_table(doc: &mut Document, change: &mut dyn FnMut(&mut Table, usize)) {
+    fn walk(blocks: &mut [Arc<Block>], change: &mut dyn FnMut(&mut Table, usize), depth: usize) {
         for block in blocks.iter_mut().filter(|b| matches!(***b, Block::Table(_))) {
             if let Block::Table(table) = Arc::make_mut(block) {
-                change(table);
+                change(table, depth);
                 if depth < MAX_TABLE_DEPTH {
                     table.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|cell| walk(&mut cell.blocks, change, depth + 1));
                 }
@@ -192,13 +197,13 @@ fn keep_section_room(sec: &mut SectionProps) {
 }
 
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
-    let (settled, styles) = settle::package(bytes);
-    from_shared(craft_odf::text::import(settled.as_deref().unwrap_or(bytes))?, &styles)
+    let settled = settle::package(bytes);
+    from_shared(craft_odf::text::import(settled.package.as_deref().unwrap_or(bytes))?, &settled)
 }
 
 pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> {
-    let (settled, styles) = settle::package(bytes);
-    from_shared(craft_odf::text::import_on(settled.as_deref().unwrap_or(bytes), &shared_section(page)?)?, &styles)
+    let settled = settle::package(bytes);
+    from_shared(craft_odf::text::import_on(settled.package.as_deref().unwrap_or(bytes), &shared_section(page)?)?, &settled)
 }
 
 pub fn import_flat(bytes: &[u8]) -> Result<Document, String> {
@@ -218,15 +223,18 @@ fn package_of(flat: &[u8]) -> Result<Vec<u8>, String> {
 
 /// The shared model an OpenDocument file is written from. ODF's `dc:date` is an instant (a `Z`
 /// means UTC), so a tracked change is dated by its UTC time where it is known: its `date` is the
-/// local wall-clock time Word writes in `w:date` (#6851).
-fn odf_model(doc: &Document) -> Result<craft_wordmodel::Document, String> {
-    let mut shared = crate::to_shared(&looks::mark(with_ptab_stops(&with_own_bands(doc))))?;
+/// local wall-clock time Word writes in `w:date` (#6851). With it the places of its tables, whose
+/// numbers it has ([`places`]).
+fn odf_model(doc: &Document) -> Result<(craft_wordmodel::Document, places::Places), String> {
+    let mut marked = looks::mark(with_ptab_stops(&with_own_bands(doc)));
+    let places = places::mark(&mut marked);
+    let mut shared = crate::to_shared(&marked)?;
     for r in &mut shared.revisions {
         if let Some(utc) = &r.date_utc {
             r.date = utc.clone();
         }
     }
-    Ok(shared)
+    Ok((shared, places))
 }
 
 /// The document with every section naming its headers and footers. One that names none goes on with
@@ -343,11 +351,13 @@ fn ptab_stop(align: PTabAlign, base: PTabBase, leader: TabLeader, width: f32, in
 }
 
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
-    craft_odf::text::export(&odf_model(doc)?).map(|bytes| looks::write(bytes, doc))
+    let (shared, places) = odf_model(doc)?;
+    craft_odf::text::export(&shared).map(|bytes| looks::write(bytes, doc, &places))
 }
 
 pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
-    craft_odf::text::export_template(&odf_model(doc)?).map(|bytes| looks::write(bytes, doc))
+    let (shared, places) = odf_model(doc)?;
+    craft_odf::text::export_template(&shared).map(|bytes| looks::write(bytes, doc, &places))
 }
 
 pub fn export_flat(doc: &Document) -> Result<Vec<u8>, String> {

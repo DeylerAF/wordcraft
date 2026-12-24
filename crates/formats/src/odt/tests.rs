@@ -700,18 +700,23 @@ fn a_text_without_settings_says_what_it_was_laid_out_by() {
 /// Word's titles leave no room between two of them; those of a file do, unless it says so.
 #[test]
 fn titles_that_follow_each_other_keep_the_room_between_them() {
-    let of = |says: &str| {
+    let of = |says: &str, parent: &str| {
         let styles = format!(
-            r#"<style:style style:name="Title" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-top="12pt"{says}/></style:style>"#
+            r#"<style:style style:name="Up" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties {parent}/></style:style><style:style style:name="Title" style:family="paragraph" style:parent-style-name="Up"><style:paragraph-properties {says}/></style:style>"#
         );
         let doc = Text { styles: &styles, body: r#"<text:p text:style-name="Title">a</text:p>"#, ..Text::default() }.open();
         let leaves = |doc: &Document| doc.styles.resolve_para(&para(&doc.body, 0).props).contextual_spacing;
         for (ext, again) in saved(&doc) {
-            assert_eq!(leaves(&again), leaves(&doc), "{ext}{says}");
+            assert_eq!(leaves(&again), leaves(&doc), "{ext} {says} {parent}");
         }
         leaves(&doc)
     };
-    assert!(!of("") && !of(r#" style:contextual-spacing="false""#) && of(r#" style:contextual-spacing="true""#));
+    let above = r#"fo:margin-top="12pt""#;
+    assert!(!of(above, "") && !of(&format!(r#"{above} style:contextual-spacing="false""#), ""));
+    assert!(of(&format!(r#"{above} style:contextual-spacing="true""#), ""));
+    // it goes with the room above and below: what the parent says holds where the style names none of them
+    let parent = r#"fo:margin-top="12pt" style:contextual-spacing="true""#;
+    assert!(of(r#"fo:text-align="center""#, parent) && !of(above, parent));
 }
 
 /// The section after a break goes on with the headers of the one before it, and a page style of
@@ -747,9 +752,71 @@ fn a_file_that_leaves_nothing_open_is_not_touched() {
     let mut doc = Document::new();
     doc.body = vec![para_block(Paragraph::with_text("plain", CharProps::default()))];
     let bytes = export(&doc).unwrap();
-    assert!(settle::package(&bytes).0.is_none());
+    assert!(settle::package(&bytes).package.is_none());
     for bad in [&b""[..], b"PK\x03\x04", b"<office:document/>"] {
-        assert!(settle::package(bad).0.is_none());
+        assert!(settle::package(bad).package.is_none());
         assert!(import(bad).is_err());
     }
+}
+
+/// A table set in from the margin, or reaching out past it, stands where its file says, with the room above it that
+/// the file says, and does so again when it was saved.
+#[test]
+fn tables_stand_where_their_file_says() {
+    let open = |said: &str| {
+        let wide = if said.contains("7in") { "3.5in" } else { "2in" };
+        let automatic = format!(
+            r#"<style:style style:name="T" style:family="table"><style:table-properties {said}/></style:style><style:style style:name="T.A" style:family="table-column"><style:table-column-properties style:column-width="{wide}"/></style:style>"#
+        );
+        let cell = |text: &str| format!("<table:table-cell><text:p>{text}</text:p></table:table-cell>");
+        let row = format!("<table:table-row>{}{}</table:table-row>", cell("One"), cell("Two"));
+        let columns = r#"<table:table-column table:style-name="T.A" table:number-columns-repeated="2"/>"#;
+        let body = format!(r#"<table:table table:style-name="T">{columns}{row}</table:table><text:p>After</text:p>"#);
+        Text { automatic: &automatic, body: &body, ..Text::default() }.open()
+    };
+    let table_of = |doc: &Document| doc.body.iter().find_map(|b| if let Block::Table(t) = &**b { Some(t.clone()) } else { None }).expect("the table");
+    for (said, indent, above) in [
+        (r#"style:width="4in" table:align="left""#, None, None),
+        (r#"style:width="4in" fo:margin-left="1in" fo:margin-top="0.25in" table:align="left""#, Some(72.0), Some(18.0)),
+        (r#"style:width="4in" fo:margin-left="1in" fo:margin-right="1.5in" table:align="margins""#, Some(72.0), None),
+        (r#"style:width="7in" fo:margin-left="-0.25in" fo:margin-right="-0.25in" table:align="margins""#, Some(-18.0), None),
+        // set in on the right alone it is as wide as it says, and where it was
+        (r#"style:width="4in" fo:margin-left="0in" fo:margin-right="2.5in" table:align="margins""#, None, None),
+        (r#"style:width="4in" fo:margin-left="1in" table:align="center""#, None, None),
+        (r#"style:width="4in" fo:margin-top="750pt" table:align="left""#, None, Some(750.0)),
+    ] {
+        let mut doc = open(said);
+        for round in 0..3 {
+            let table = table_of(&doc);
+            assert_eq!((table.props.indent, table.props.space_before), (indent, above), "{said}, saved {round} times");
+            let wide: f32 = table.grid.iter().sum();
+            let named = if said.contains("7in") { 504.0 } else { 288.0 };
+            assert!((wide - named).abs() < 0.5, "{said}: {wide}");
+            doc = import(&export(&doc).unwrap()).unwrap();
+        }
+    }
+    // LibreOffice reads the place in the table's own properties
+    let bytes = export(&open(r#"style:width="4in" fo:margin-left="1in" fo:margin-top="0.25in" table:align="margins""#)).unwrap();
+    let content = Package::open(&bytes, &Limits::DEFAULT).unwrap().read("content.xml").unwrap().unwrap();
+    let content = String::from_utf8(content).unwrap();
+    assert!(content.contains(r#"fo:margin-left="72.00pt""#) && content.contains(r#"fo:margin-top="18.00pt""#), "{content}");
+    assert!(content.contains(r#"table:align="left""#) && !content.contains(r#"table:align="margins""#), "{content}");
+}
+
+/// In a document of Word 2010 the text of a table's first cell stands at the margin, and the table's edge outside.
+#[test]
+fn a_table_of_an_older_word_document_reaches_out_past_the_margin() {
+    let mut table = wordcraft_doc::Table::new(1, 2, 400.0);
+    table.props.indent = Some(0.0);
+    table.props.cell_margins = Some([0.0, 5.4, 0.0, 5.4]);
+    let mut doc = Document::new();
+    doc.body = vec![Arc::new(Block::Table(table)), para_block(Paragraph::default())];
+    let left = |doc: &Document| {
+        let bytes = export(doc).unwrap();
+        let content = Package::open(&bytes, &Limits::DEFAULT).unwrap().read("content.xml").unwrap().unwrap();
+        String::from_utf8(content).unwrap().split("fo:margin-left=\"").nth(1).map(|v| v.split('"').next().unwrap().to_string())
+    };
+    assert_eq!(left(&doc), None, "from Word 2013 its edge is at the margin");
+    doc.settings.compat_mode = Some(14);
+    assert_eq!(left(&doc).as_deref(), Some("-5.40pt"));
 }
