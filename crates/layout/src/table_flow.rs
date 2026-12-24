@@ -170,9 +170,11 @@ fn row_keeps_next(row: &table::RowLayout) -> bool {
 /// The cut that leaves every row of a nested table marked "can't split" whole: just below the
 /// top of the highest such row the cut at `room` runs through, moved up again while it runs
 /// through another one (Word moves such a row on with the rest of the outer row, observed in the
-/// docxide-pdf `nested-first-row-*-cant1` cases). Like the split itself, a row "runs through"
-/// the cut when it ends below the room left for text there, above the row's bottom band; the cut
-/// goes that band below the row's top, so the text and rows ending at its top stay.
+/// docxide-pdf `nested-first-row-*-cant1` cases). So does a nested row one of whose cells the cut
+/// would leave empty ([`table::empties_nested_cell`]; seen in the page marks of a document Word
+/// saved: one line in one cell, two in the next and room for one). Like the split itself, a row
+/// "runs through" the cut when it ends below the room left for text there, above the row's bottom
+/// band; the cut goes that band below the row's top, so the text and rows ending at its top stay.
 /// shortcut: the moved row's side borders and shading keep that band's height on the page, and
 /// on the next page its cell area and shading start that band less its top margin below its
 /// first line (clicks there miss the cell). Only an explicit bottom cell margin or a thick outer
@@ -180,9 +182,9 @@ fn row_keeps_next(row: &table::RowLayout) -> bool {
 /// moves a nested cell starting between the limit and the cut whole from its top.
 fn nested_keep_cut(doc: &wordcraft_doc::Document, row: &table::RowLayout, room: f32) -> f32 {
     let own = row.items.iter().filter_map(|it| if let Placed::Cell { table, .. } = it { Some(table.0.len()) } else { None }).min();
-    // Each nested row's top and bottom when it can't split. A vertically merged cell runs past
-    // its own row, so a row ends where its shortest cell does.
-    let mut bands: std::collections::BTreeMap<(StoryRef, &[u32], usize), Option<(f32, f32)>> = std::collections::BTreeMap::new();
+    // Each nested row's top and bottom, and whether it can't split. A vertically merged cell runs
+    // past its own row, so a row ends where its shortest cell does.
+    let mut bands: std::collections::BTreeMap<(StoryRef, &[u32], usize), (f32, f32, bool)> = std::collections::BTreeMap::new();
     // The split runs a cell aligned to the middle or bottom from its top: so do its bands.
     let mut shift = vec![0.0f32; row.items.len()];
     for cell in &row.cells {
@@ -196,30 +198,30 @@ fn nested_keep_cut(doc: &wordcraft_doc::Document, row: &table::RowLayout, room: 
             continue;
         }
         let rect = Rect { y: rect.y - dy, ..*rect };
-        let band = bands
-            .entry((*story, table.0.as_slice(), *r))
-            .or_insert_with(|| doc.table(*story, table).and_then(|t| t.rows.get(*r)).filter(|r| r.props.cant_split).map(|_| (rect.y, rect.bottom())));
-        if let Some((top, bottom)) = band {
-            *top = top.min(rect.y);
-            *bottom = bottom.min(rect.bottom());
-        }
+        let (top, bottom, _) = bands.entry((*story, table.0.as_slice(), *r)).or_insert_with(|| {
+            let cant_split = doc.table(*story, table).and_then(|t| t.rows.get(*r)).is_some_and(|r| r.props.cant_split);
+            (rect.y, rect.bottom(), cant_split)
+        });
+        *top = top.min(rect.y);
+        *bottom = bottom.min(rect.bottom());
     }
     let below = row.bottom.clamp(0.0, room.max(0.0));
-    let mut bands: Vec<(f32, f32)> = bands.into_values().flatten().collect();
+    let mut bands: Vec<_> = bands.into_iter().collect();
     // From the lowest top up: once the cut moves up to a row, the rows starting below it are
     // wholly under it, and a row the old cut ran through still runs through the new one.
-    bands.sort_by(|a, b| b.0.total_cmp(&a.0));
+    bands.sort_by(|(_, a), (_, b)| b.0.total_cmp(&a.0));
     let mut cut = room;
-    for (top, bottom) in bands {
+    for (nested, (top, bottom, cant_split)) in bands {
         let limit = cut - below;
-        if top < limit && bottom > limit + 0.01 {
+        if top < limit && bottom > limit + 0.01 && (cant_split || table::empties_nested_cell(row, &shift, nested, limit)) {
             cut = top + below;
         }
     }
     cut
 }
 
-/// [`table::split_row_keeping_cells`] that doesn't split a nested "can't split" row either.
+/// [`table::split_row_keeping_cells`] that keeps the nested rows Word keeps whole (see
+/// [`nested_keep_cut`]).
 fn split_keeping_nested(doc: &wordcraft_doc::Document, row: &table::RowLayout, room: f32) -> Option<(table::RowLayout, table::RowLayout)> {
     table::split_row_keeping_cells(row, nested_keep_cut(doc, row, room))
 }

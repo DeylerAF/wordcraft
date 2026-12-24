@@ -2085,6 +2085,44 @@ fn line_split(para: &ParaLayout, (l0, l1): (usize, usize), y: f32, limit: f32, e
     k
 }
 
+/// Whether a cut that leaves `limit` for text (points below the row's top) would leave a cell of
+/// row `r` of the nested table `table` with nothing, though its text or a picture starts above it:
+/// its first line runs over, or widow control moves the paragraph on whole. Such a row moves on
+/// whole, as a row of a table that isn't nested does (see [`split_row_keeping_cells`]). `shift`
+/// is how far down its cell's alignment put each item.
+pub(crate) fn empties_nested_cell(row: &RowLayout, shift: &[f32], (story, table, r): (StoryRef, &[u32], usize), limit: f32) -> bool {
+    // By cell: whether something of it stays, and whether something of it that starts above the
+    // limit moves on.
+    let mut cells: std::collections::BTreeMap<u32, (bool, bool)> = std::collections::BTreeMap::new();
+    for (it, dy) in row.items.iter().zip(shift) {
+        let (own, path) = match it {
+            Placed::Lines { story, path, .. } | Placed::Image { story, path, .. } | Placed::Graphic { story, path, .. } => (*story, path),
+            Placed::Shape { object: Some(at), .. } => (at.story, &at.path),
+            _ => continue,
+        };
+        let Some([at, cell, ..]) = path.0.strip_prefix(table).filter(|_| own == story) else { continue };
+        if usize::try_from(*at).ok() != Some(r) {
+            continue;
+        }
+        let (stays, starts) = match text_lines(it) {
+            Some((para, l0, l1, y)) => {
+                let split = line_split(para, (l0, l1), y - dy, limit, None, false);
+                let base = para.lines.get(l0).map_or(0.0, |l| l.top);
+                (split > l0, (split < l1).then(|| y - dy + para.lines.get(split).map_or(0.0, |l| l.top - base)))
+            }
+            None => {
+                let (top, bottom) = it.vertical_span();
+                let stays = bottom - dy <= limit + 0.01;
+                (stays, (!stays).then_some(top - dy))
+            }
+        };
+        let (kept, moved) = cells.entry(*cell).or_default();
+        *kept |= stays;
+        *moved |= starts.is_some_and(|top| top < limit - 0.01);
+    }
+    cells.values().any(|&(kept, moved)| moved && !kept)
+}
+
 /// Most copies of a tiled cell picture drawn.
 const MAX_TILES: usize = 400;
 

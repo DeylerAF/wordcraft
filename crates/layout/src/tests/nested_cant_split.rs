@@ -1,7 +1,7 @@
 //! A row of a nested table marked "can't split" moves on with its outer row, as in Word
 //! (docxide-pdf `nested-first-row-*-cant1`): the outer row splits only above it.
 use crate::*;
-use wordcraft_doc::{Table, para_block};
+use wordcraft_doc::{ParaProps, Table, para_block};
 
 fn one_line_paras(what: &str, n: usize) -> Vec<Arc<Block>> {
     (0..n)
@@ -210,4 +210,83 @@ fn a_merged_cell_doesnt_stretch_its_cant_split_row() {
     let l = lay_pushed(520.0, outer);
     let long = per_page(&l, |p| p.len() == 7 && p[..6] == [1, 0, 0, 0, 1, 1]);
     assert!(long[0] > 0 && long[1] > 0, "the splittable row splits: {long:?}");
+}
+
+/// Two cells side by side in a nested row that the page's bottom runs through: `lines` exact
+/// 14 pt lines per cell, under text of `filler` such lines.
+fn lay_nested_pair(filler: usize, lines: [usize; 2], widow: bool) -> DocLayout {
+    use wordcraft_doc::props::LineSpacing;
+    let props = ParaProps {
+        line_spacing: Some(LineSpacing::Exactly(14.0)),
+        space_before: Some(0.0),
+        space_after: Some(0.0),
+        widow_control: Some(widow),
+        ..Default::default()
+    };
+    let para = |text: &str| {
+        let mut p = Paragraph::with_text(text, Default::default());
+        p.props = props.clone();
+        para_block(p)
+    };
+    let mut nested = Table::new(1, 2, 300.0);
+    nested.props.cell_margins = Some([0.0, 5.4, 0.0, 5.4]);
+    for (cell, n) in nested.rows[0].cells.iter_mut().zip(lines) {
+        let text: Vec<String> = (1..=n).map(|i| format!("Line {i}")).collect();
+        cell.blocks = vec![para(&text.join(&wordcraft_doc::para::LINE_BREAK.to_string()))];
+    }
+    let mut outer = Table::new(1, 1, 400.0);
+    outer.props.cell_margins = Some([0.0, 5.4, 0.0, 5.4]);
+    outer.rows[0].cells[0].blocks = (0..filler).map(|i| para(&format!("Filler {i}"))).collect();
+    outer.rows[0].cells[0].blocks.extend([Arc::new(Block::Table(nested)), para("")]);
+    let mut d = Document::from_text("Before");
+    if let Some(Block::Para(p)) = d.body.first_mut().map(Arc::make_mut) {
+        p.props = props.clone();
+    }
+    d.insert_block(StoryRef::Body, &Path::top(1), Block::Table(outer)).unwrap();
+    layout(&d, &mut LayoutCache::new(), &LayoutOptions::default())
+}
+
+/// The lines each page has of the cells of [`lay_nested_pair`].
+fn nested_pair(filler: usize, lines: [usize; 2], widow: bool) -> Vec<[usize; 2]> {
+    let l = lay_nested_pair(filler, lines, widow);
+    let count = |cell: u32| per_page(&l, |p| p == [1, 0, 0, filler as u32, 0, cell, 0]);
+    count(0).into_iter().zip(count(1)).map(|(a, b)| [a, b]).collect()
+}
+
+/// As a row that isn't nested (`a_cell_emptied_by_widow_control_takes_its_row_to_the_next_page`):
+/// Word doesn't leave a nested row's other cells behind beside an empty one.
+#[test]
+fn a_nested_cell_emptied_by_widow_control_takes_its_row_to_the_next_page() {
+    crate::test_fonts();
+    // 648 pt of text: 46 lines, one of them before the table and 44 in the cell above the nested
+    // row, leave room for one.
+    assert_eq!(nested_pair(44, [1, 2], true), [[0, 0], [1, 2]], "one line and an orphan: the whole row moves");
+    assert_eq!(nested_pair(44, [1, 2], false), [[1, 1], [0, 1]], "without widow control it splits where it falls");
+    // 42 leave room for three.
+    assert_eq!(nested_pair(42, [1, 5], true), [[1, 3], [0, 2]], "a cell that keeps lines splits");
+    assert_eq!(nested_pair(42, [1, 3], true)[0], [1, 3], "a row that fits stays");
+}
+
+/// A nested row none of whose lines fits leaves no strip of itself on the page.
+#[test]
+fn a_nested_row_with_no_line_on_the_page_leaves_nothing_there() {
+    crate::test_fonts();
+    // How tall the nested cells on the first page are.
+    let height = |filler: usize| -> f32 {
+        let nested = |it: &Placed| if let Placed::Cell { rect, table, .. } = it { (table.0.len() == 4).then_some(rect.h) } else { None };
+        lay_nested_pair(filler, [1, 1], false).pages[0].items.iter().filter_map(nested).fold(0.0, f32::max)
+    };
+    assert!(height(44) > 14.0, "there is room for the row: {}", height(44));
+    // (Its cells keep the outer row's border there: see `nested_keep_cut`.)
+    assert!(height(45) < 1.0, "there is room for its border only: {}", height(45));
+}
+
+/// A nested row taller than a page still splits, also when one of its cells is left empty.
+#[test]
+fn a_nested_row_taller_than_a_page_splits_on_a_page_of_its_own() {
+    crate::test_fonts();
+    let pages = nested_pair(44, [60, 2], true);
+    assert_eq!(pages[0], [0, 0], "it leaves the page where a cell of it would be empty: {pages:?}");
+    assert_eq!(pages.iter().map(|p| p[0]).sum::<usize>(), 60, "every line is placed once: {pages:?}");
+    assert_eq!(pages[1][1], 2, "{pages:?}");
 }
