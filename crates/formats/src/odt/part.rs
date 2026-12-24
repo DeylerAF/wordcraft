@@ -36,6 +36,31 @@ pub(super) fn named_as_usual(part: &[u8]) -> Option<Vec<u8>> {
     std::str::from_utf8(part).ok().and_then(with_usual_prefixes).map(String::into_bytes)
 }
 
+/// The prefixes of what is put in a part.
+const PUT_IN: [&str; 3] = ["fo", "style", "text"];
+
+/// Has the root element of a part name the namespaces of [`PUT_IN`] that it leaves out: a library of
+/// XML writes only those that something in the part is of. Whether there were any.
+pub(super) fn names_what_is_put_in(part: &mut Vec<u8>) -> bool {
+    let Some((at, more)) = std::str::from_utf8(part).ok().and_then(|text| {
+        let root = root_of(text)?;
+        let tag = text.get(root.clone())?;
+        let missing =
+            PUT_IN.iter().filter(|prefix| attributes(tag).all(|(name, _)| tag.get(name).is_none_or(|n| n.strip_prefix("xmlns:") != Some(**prefix))));
+        let more: String = missing.map(|prefix| format!(" xmlns:{prefix}=\"{}\"", uri_of(prefix))).collect();
+        let name = tag.find(|c: char| c.is_ascii_whitespace() || c == '/').unwrap_or(tag.len());
+        Some((root.start + name, more)).filter(|(_, more)| !more.is_empty())
+    }) else {
+        return false;
+    };
+    part.splice(at..at, more.into_bytes());
+    true
+}
+
+fn uri_of(prefix: &str) -> &'static str {
+    NAMESPACES.iter().find(|(p, _)| *p == prefix).map_or("", |(_, uri)| uri)
+}
+
 /// The start of the root element's tag in a part, and its end.
 fn root_of(text: &str) -> Option<Range<usize>> {
     let (from, _) = text.match_indices('<').find(|(i, _)| !text.get(i + 1..).is_some_and(|t| t.starts_with(['?', '!'])))?;
@@ -70,16 +95,21 @@ fn with_usual_prefixes(text: &str) -> Option<String> {
     }
     let usual = |uri: &str| NAMESPACES.iter().find(|(_, known)| *known == uri).map(|(prefix, _)| *prefix);
     let new: Vec<(&str, &str)> = said.iter().filter_map(|(prefix, uri)| Some((*prefix, usual(uri)?)).filter(|(old, new)| old != new)).collect();
-    if new.is_empty() || new.iter().any(|(_, new)| said.iter().any(|(prefix, _)| prefix == new)) {
+    if new.is_empty() || new.iter().any(|(_, new)| said.iter().any(|(prefix, uri)| prefix == new && *uri != uri_of(new))) {
         return None;
     }
     let of = |prefix: &str| new.iter().find(|(old, _)| *old == prefix).map(|(_, new)| *new);
+    // a namespace may be named twice, by its usual prefix too: that one is declared once
+    let declared = |prefix: &str| {
+        let first = |usual: &str| new.iter().find(|(_, new)| *new == usual).map(|(old, _)| *old);
+        of(prefix).filter(|new| first(new) == Some(prefix) && !said.iter().any(|(prefix, _)| prefix == new))
+    };
     // the name of an element without a prefix is of the namespace said without one, that of an
     // attribute of none
     let renamed = |name: &str, element: bool| match name.split_once(':') {
-        Some(("xmlns", prefix)) => of(prefix).map(|new| format!("xmlns:{new}")),
+        Some(("xmlns", prefix)) => declared(prefix).map(|new| format!("xmlns:{new}")),
         Some((prefix, rest)) => of(prefix).map(|new| format!("{new}:{rest}")),
-        None if name == "xmlns" => of("").map(|new| format!("xmlns:{new}")),
+        None if name == "xmlns" => declared("").map(|new| format!("xmlns:{new}")),
         None if element => of("").map(|new| format!("{new}:{name}")),
         None => None,
     };
@@ -133,13 +163,13 @@ fn end_of_tag(text: &str) -> Option<usize> {
 
 /// Does a root element's tag name the namespaces used here by their usual prefixes?
 pub(super) fn usual_prefixes(tag: &str) -> bool {
-    names(tag, &["fo", "style", "text"])
+    names(tag, &PUT_IN)
 }
 
 /// Does a root element's tag have the usual namespaces for all of `prefixes`?
 fn names(tag: &str, prefixes: &[&str]) -> bool {
     prefixes.iter().all(|prefix| {
-        let uri = NAMESPACES.iter().find(|(p, _)| p == prefix).map_or("", |(_, uri)| uri);
+        let uri = uri_of(prefix);
         ['"', '\''].iter().any(|quote| tag.contains(&format!("xmlns:{prefix}={quote}{uri}{quote}")))
     })
 }

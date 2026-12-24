@@ -28,7 +28,7 @@ use super::bands::{Bands, Pictures, SIDES};
 use super::frames::Frames;
 use super::lists::{Counting, DIGIT, Item, LEVELS, Level, Levels, digit_of, followed_as};
 use super::looks::{MARK, NO_LINES, Says, Start, scale_double_lines};
-use super::part::{Attrs, Part, named_as_today, named_as_usual, rebuilt, usual_prefixes};
+use super::part::{Attrs, Part, named_as_today, named_as_usual, names_what_is_put_in, rebuilt, usual_prefixes};
 
 /// The margin of a page that names none.
 pub(super) const PAGE_MARGIN: &str = "2cm";
@@ -46,22 +46,46 @@ const TABS: &str = "TabsRelativeToIndent";
 /// A paragraph with a label has no first line indent of its own. This one is settled in the text,
 /// and off in what is saved, where every paragraph has the indents it is seen with.
 const NO_FIRST: &str = "IgnoreFirstLineIndentInNumbering";
+/// What LibreOffice takes for on in a text that has no settings at all, and then what for off: it
+/// is as of today there, while a setting that some settings leave out is as it was before there was
+/// one. So the settings made for such a text name them all.
+const ASSUMED: &str = "AddExternalLeading AddParaLineSpacingToTableCells AddParaSpacingToTableCells AddParaTableSpacingAtStart \
+    AdjustTableLineHeightsToGridHeight AlignTabStopPosition AutoFirstLineIndentDisregardLineSpace CollapseEmptyCellPara \
+    DropCapPunctuation EmptyDbFieldHidesPara IgnoreHiddenCharsForLineCalculation PropLineSpacingShrinksFirstLine TabOverflow";
+const ASSUMED_OFF: &str = "AddFrameOffsets AddVerticalFrameOffsets ApplyParagraphMarkFormatToEmptyLineAtEndOfParagraph ApplyParagraphMarkFormatToNumbering \
+    ApplyTextAttrToEmptyLineAtEndOfParagraph BackgroundParaOverDrawings BalanceSpacesAndIdeographicSpaces \
+    ClipAsCharacterAnchoredWriterFlyFrames ClippedPictures ConsiderTextWrapOnObjPos ContinuousEndnotes DisableOffPagePositioning \
+    DoNotCaptureDrawObjsOnPage DoNotJustifyLinesWithManualBreak DoNotResetParaAttrsForNumFont FootnoteInColumnToPageEnd \
+    ForceTopAlignmentInCellWithFloatingAnchor FrameAutowidthWithMorePara GutterAtTop HeaderSpacingBelowLastPara \
+    HiddenParagraphMarkPerLineProperties HyphenateURLs IgnoreTabsAndBlanksForLineCalculation InvertBorderSpacing \
+    IsKernAsianPunctuation JustifyLinesWithShrinking ListLabelAlignmentIgnoresDirection MathBaselineAlignment MinRowHeightInclBorder \
+    MsWordCompGridMetrics MsWordCompMinLineHeightByFly MsWordCompTrailingBlanks MsWordUlTrailSpace NoClippingWithWrapPolygon \
+    NoGapAfterNoteNumber NoNumberingShowFollowBy OutlineLevelYieldsNumbering PaintHellOverHeaderFooter SmallCapsPercentage66 \
+    StylesNoDefault SubtractFlysAnchoredAtFlys SurroundTextWrapSmall TabAtLeftIndentForParagraphsInList TabOverMargin TabOverSpacing \
+    TableRowKeep TreatSingleColumnBreakAsPageBreak UnbreakableNumberings UnxForceZeroExtLeading UseFormerLineSpacing \
+    UseFormerObjectPositioning UseFormerTextWrapping UseOldNumbering UseOldPrinterMetrics UseVariableWidthNBSP";
 
 /// A package with what its settings, its styles and its text leave open settled, `None` when there
 /// is nothing to settle, and its `styles.xml` as it is then.
 pub(super) fn package(bytes: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
     let part = |name: &str| Package::open(bytes, &Limits::DEFAULT).and_then(|mut p| p.read(name)).ok().flatten().unwrap_or_default();
-    let (mut styles, mut content, mut own) = (part("styles.xml"), part("content.xml"), part("settings.xml"));
+    let (mut styles, mut content, own) = (part("styles.xml"), part("content.xml"), part("settings.xml"));
     // a file that cannot be read, or not without its password, is the shared reader's to refuse
     if content.is_empty() {
         return (None, styles);
     }
     let renamed = [&mut styles, &mut content].map(|part| {
         let today = named_as_today(part);
-        named_as_usual(part).map(|usual| *part = usual).is_some() || today
+        let usual = named_as_usual(part).map(|usual| *part = usual).is_some();
+        // what is settled is put in with names that a part may not know
+        names_what_is_put_in(part) || usual || today
     });
-    own = named_as_usual(&own).unwrap_or(own);
-    let settings = std::str::from_utf8(&own).ok().and_then(settings).unwrap_or_default();
+    let usual = named_as_usual(&own);
+    let own = usual.as_deref().unwrap_or(&own);
+    let mut settings = std::str::from_utf8(own).ok().and_then(settings).unwrap_or_default();
+    if settings.settled.is_none() && usual.is_some() {
+        settings.settled = std::str::from_utf8(own).ok().map(str::to_string);
+    }
     let mut pictures = |path: &str| Some(part(path.trim_start_matches("./"))).filter(|b| !b.is_empty());
     let changed = match (std::str::from_utf8(&styles), std::str::from_utf8(&content)) {
         (Ok(styles), Ok(content)) => settle(&[styles, content], &settings, &mut pictures).unwrap_or_default(),
@@ -148,6 +172,8 @@ fn settings(xml: &str) -> Option<Set> {
         return out(part.done(), first.is_none_or(|(on, _)| on));
     }
     missing.push_str(&new(NO_FIRST, false));
+    missing.extend(ASSUMED.split_whitespace().map(|name| new(name, true)));
+    missing.extend(ASSUMED_OFF.split_whitespace().map(|name| new(name, false)));
     let set = format!(
         "<config:config-item-set xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" \
          config:name=\"ooo:configuration-settings\">{missing}</config:config-item-set>"
@@ -632,7 +658,7 @@ impl Reading {
     /// An element of the text: a paragraph of a list placed the old way whose place is not the
     /// level's gets a style that says it, and one of a named style what that one passes down.
     fn start_text(&mut self, name: &str, attrs: &Attrs, at: &Range<usize>, known: &mut Known, parts: &mut [Part]) {
-        known.frames.used(attrs);
+        known.frames.used(name, attrs, at, parts.get_mut(self.part));
         if own_text(name) {
             return self.counting.own_text();
         }

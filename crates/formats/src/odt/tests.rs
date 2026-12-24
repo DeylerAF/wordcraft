@@ -555,6 +555,41 @@ fn a_frame_on_a_page_is_measured_from_the_paper() {
     assert_ne!(found[1].1, Anchor::Page, "the one of the paragraph stays with it");
 }
 
+/// A text box that is a drawing grows with its text unless its style says that it does not, and
+/// one that is a frame only when it has a least height itself.
+#[test]
+fn a_text_box_that_is_a_drawing_grows_with_its_text() {
+    let style = |name: &str, says: &str| {
+        format!(r#"<style:style style:name="{name}" style:family="graphic"><style:graphic-properties {says} style:wrap="parallel"/></style:style>"#)
+    };
+    let least = r#"fo:min-height="0.5cm""#;
+    let automatic = [style("g1", least), style("g2", &format!(r#"{least} draw:auto-grow-height="false""#)), style("g3", "")].concat();
+    let frame = |name: &str| {
+        format!(
+            r#"<draw:frame draw:style-name="{name}" text:anchor-type="paragraph" svg:x="1cm" svg:y="1cm" svg:width="2cm" svg:height="1cm"><draw:text-box><text:p>{name}</text:p></draw:text-box></draw:frame>"#
+        )
+    };
+    let body = format!("<text:p>{}{}{}a</text:p>", frame("g1"), frame("g2"), frame("g3"));
+    let doc = Text { automatic: &automatic, body: &body, ..Text::default() }.open();
+    let grows = |doc: &Document| {
+        shapes(&doc.body)
+            .iter()
+            .filter_map(|(object, _)| match object {
+                InlineObject::Shape { h, story, .. } => {
+                    let part = doc.parts.get(&(*story)?)?;
+                    Some((para(&part.blocks, 0).text.clone(), near(*h, cm(1.0)), part.body.auto_fit))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let wanted = [("g1", true), ("g2", false), ("g3", false)].map(|(name, grows)| (name.to_string(), true, grows));
+    assert_eq!(grows(&doc), wanted);
+    for (ext, again) in saved(&doc) {
+        assert_eq!(grows(&again), wanted, "{ext}");
+    }
+}
+
 /// The first files of the format called two of its namespaces by other names.
 #[test]
 fn the_first_names_of_the_namespaces_are_known() {
@@ -596,6 +631,87 @@ fn a_file_with_other_prefixes_is_read_the_same() {
     assert!(other.contains("<ns0:document ") && !other.contains("<style:"));
     assert_eq!(read(&other), wanted);
     assert_eq!(read(&bare), wanted);
+}
+
+/// A library of XML may name a namespace twice, and leaves out those of nothing in the part.
+#[test]
+fn a_part_that_names_a_namespace_twice_or_not_at_all_is_read_the_same() {
+    let styles = r#"<style:style style:name="Aside" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:break-before="column"/></style:style>"#;
+    let text = Text {
+        settings: "AddParaTableSpacing=false",
+        styles,
+        body: r#"<text:p>a</text:p><text:p text:style-name="Aside">b</text:p>"#,
+        ..Text::default()
+    };
+    let usual = text.flat();
+    let texts = |doc: &Document| (0..2).map(|at| para(&doc.body, at).text.clone()).collect::<Vec<_>>();
+    let wanted = texts(&text.open());
+    assert!(wanted[1].starts_with(COLUMN_BREAK), "{wanted:?}");
+    let office = r#"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0""#;
+    let twice = usual.replace(office, &format!("{} {office} {}", office.replace("office=", "n="), office.replace("office=", "m=")));
+    for (from, to) in [("<office:", "<n:"), ("</office:", "</m:")] {
+        assert_eq!(texts(&import_flat(twice.replace(from, to).replace(to, from).as_bytes()).unwrap()), wanted, "{to}");
+    }
+    let named = twice.replace("<office:body>", "<n:body>").replace("</office:body>", "</m:body>");
+    assert_eq!(texts(&import_flat(named.as_bytes()).unwrap()), wanted);
+    // the text has nothing of `fo:` until its paragraph starts a column itself
+    let package = super::package_of(usual.as_bytes()).unwrap();
+    let mut read = Package::open(&package, &Limits::DEFAULT).unwrap();
+    let content = String::from_utf8(read.read("content.xml").unwrap().unwrap()).unwrap();
+    let fo = r#" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0""#;
+    let start = content.find("<office:automatic-styles").unwrap();
+    let end = content.find("<office:body").unwrap();
+    let bare = format!("{}<office:automatic-styles/>{}", content[..start].replace(fo, ""), &content[end..]);
+    assert!(!bare.contains("fo:") && content.contains(fo));
+    let settings = String::from_utf8(read.read("settings.xml").unwrap().unwrap()).unwrap();
+    let of_other = [("<config:", "<ns1:"), ("</config:", "</ns1:"), (" config:", " ns1:"), ("xmlns:config=", "xmlns:ns1=")];
+    let settings = of_other.iter().fold(settings, |xml, (from, to)| xml.replace(from, to));
+    let doc = import(&super::part::rebuilt(&package, &[("content.xml", Some(bare)), ("settings.xml", Some(settings))], false).unwrap()).unwrap();
+    assert_eq!(texts(&doc), wanted);
+    assert!(!doc.settings.sum_paragraph_spacing, "what its settings say is read");
+}
+
+/// What settings leave out is as it was before there was one, and in a text without any as it is
+/// today: the ones made for it say it all.
+#[test]
+fn a_text_without_settings_says_what_it_was_laid_out_by() {
+    let settings = |says: &str| {
+        let doc = Text { settings: says, body: "<text:p>a</text:p>", ..Text::default() }.open();
+        let package = export(&doc).unwrap();
+        String::from_utf8(Package::open(&package, &Limits::DEFAULT).unwrap().read("settings.xml").unwrap().unwrap()).unwrap()
+    };
+    let says = |xml: &str, name: &str| {
+        let at = xml.find(&format!("config:name=\"{name}\""))?;
+        xml[at..].split_once('>').and_then(|(_, rest)| rest.split_once('<')).map(|(value, _)| value.to_string())
+    };
+    let none = settings("");
+    for (name, on) in [
+        ("AddParaSpacingToTableCells", "true"),
+        ("AddParaTableSpacing", "true"),
+        ("UseFormerLineSpacing", "false"),
+        ("FootnoteInColumnToPageEnd", "false"),
+    ] {
+        assert_eq!(says(&none, name).as_deref(), Some(on), "{name}");
+    }
+    let some = settings("AddExternalLeading=true");
+    assert_eq!((says(&some, "AddExternalLeading").as_deref(), says(&some, "AddParaSpacingToTableCells")), (Some("true"), None));
+}
+
+/// Word's titles leave no room between two of them; those of a file do, unless it says so.
+#[test]
+fn titles_that_follow_each_other_keep_the_room_between_them() {
+    let of = |says: &str| {
+        let styles = format!(
+            r#"<style:style style:name="Title" style:family="paragraph" style:parent-style-name="Standard"><style:paragraph-properties fo:margin-top="12pt"{says}/></style:style>"#
+        );
+        let doc = Text { styles: &styles, body: r#"<text:p text:style-name="Title">a</text:p>"#, ..Text::default() }.open();
+        let leaves = |doc: &Document| doc.styles.resolve_para(&para(&doc.body, 0).props).contextual_spacing;
+        for (ext, again) in saved(&doc) {
+            assert_eq!(leaves(&again), leaves(&doc), "{ext}{says}");
+        }
+        leaves(&doc)
+    };
+    assert!(!of("") && !of(r#" style:contextual-spacing="false""#) && of(r#" style:contextual-spacing="true""#));
 }
 
 /// The section after a break goes on with the headers of the one before it, and a page style of

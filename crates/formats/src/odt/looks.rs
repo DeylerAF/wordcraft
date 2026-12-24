@@ -192,6 +192,10 @@ fn read_properties(chain: &[&El], kind: bool, from_indent: bool, to: &mut ParaPr
         None if kind => to.keep_lines = to.keep_lines.map(|_| false),
         None => {}
     }
+    if kind && nearest("style:contextual-spacing").is_none() {
+        // nor is the room it leaves out between two paragraphs of its own
+        to.contextual_spacing = to.contextual_spacing.map(|_| false);
+    }
     let lines = |name: &str| nearest(name).and_then(|v| v.parse::<u32>().ok());
     if let (Some(alone), _) | (None, Some(alone)) = (lines("fo:widows"), lines("fo:orphans")) {
         to.widow_control = Some(alone > 0 || lines("fo:orphans").is_some_and(|v| v > 0));
