@@ -19,11 +19,22 @@ const PREFIX: &str = "vector-";
 const EXTENSION: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 const NAMESPACE: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 
-/// The name the vector source of the picture `bytes` has among a document's media: FNV-1a of the
-/// picture, and its length.
+/// The name the vector source of the picture `bytes` has among a document's media.
 fn key(bytes: &[u8]) -> String {
+    source_stem(bytes) + "svg"
+}
+
+/// The name that what the picture `bytes` comes from has among a document's media, up to the ending
+/// that says its format: FNV-1a of the picture, and its length. Word knows an SVG there, and an
+/// OpenDocument file other formats too.
+pub fn source_stem(bytes: &[u8]) -> String {
     let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| (hash ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-    format!("{PREFIX}{hash:016x}-{:x}.svg", bytes.len())
+    format!("{PREFIX}{hash:016x}-{:x}.", bytes.len())
+}
+
+/// Whether what a document keeps under `name` is what one of its pictures comes from, and no picture that it shows.
+pub fn is_source(name: &str) -> bool {
+    name.starts_with(PREFIX)
 }
 
 /// The vector sources of the pictures of the package `bytes`, each with the name it is kept under.

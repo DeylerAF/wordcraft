@@ -17,6 +17,7 @@ mod looks;
 mod part;
 mod places;
 mod settle;
+mod sources;
 #[cfg(test)]
 mod tests;
 
@@ -28,9 +29,13 @@ const MIN_TEXT_ROOM: f32 = 36.0;
 /// A shared document opened as a WordCraft one, the bands of its headers and footers as tall as
 /// LibreOffice has them ([`take_spacing`]), its pages keeping the text room they leave
 /// ([`keep_section_room`]), its text in the font its file says ([`fixed_font`]), its tables where
-/// they stand ([`places`]) and its styles with all that the file's say ([`looks::read`]).
-fn from_shared(shared: craft_wordmodel::Document, settled: &settle::Settled) -> Result<Document, String> {
+/// they stand ([`places`]), its pictures with what they are bitmaps of ([`sources`]) and its styles
+/// with all that the file's say ([`looks::read`]).
+fn from_shared(shared: craft_wordmodel::Document, settled: &settle::Settled, package: &[u8]) -> Result<Document, String> {
     let mut doc = wordcraft_docx::from_shared_model(shared).map_err(|e| e.to_string())?;
+    if !doc.media.is_empty() {
+        doc.media.extend(sources::read(package));
+    }
     let names = craft_xml::Canonical::new(craft_odf::NAMESPACES);
     let root = craft_xml::Options::canonical(&names).parse(&settled.styles).ok();
     let spacings = root.as_ref().map(dynamic_spacings).unwrap_or_default();
@@ -198,12 +203,14 @@ fn keep_section_room(sec: &mut SectionProps) {
 
 pub fn import(bytes: &[u8]) -> Result<Document, String> {
     let settled = settle::package(bytes);
-    from_shared(craft_odf::text::import(settled.package.as_deref().unwrap_or(bytes))?, &settled)
+    let package = settled.package.as_deref().unwrap_or(bytes);
+    from_shared(craft_odf::text::import(package)?, &settled, package)
 }
 
 pub fn import_on(bytes: &[u8], page: &SectionProps) -> Result<Document, String> {
     let settled = settle::package(bytes);
-    from_shared(craft_odf::text::import_on(settled.package.as_deref().unwrap_or(bytes), &shared_section(page)?)?, &settled)
+    let package = settled.package.as_deref().unwrap_or(bytes);
+    from_shared(craft_odf::text::import_on(package, &shared_section(page)?)?, &settled, package)
 }
 
 pub fn import_flat(bytes: &[u8]) -> Result<Document, String> {
@@ -352,12 +359,12 @@ fn ptab_stop(align: PTabAlign, base: PTabBase, leader: TabLeader, width: f32, in
 
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
     let (shared, places) = odf_model(doc)?;
-    craft_odf::text::export(&shared).map(|bytes| looks::write(bytes, doc, &places))
+    craft_odf::text::export(&shared).map(|bytes| sources::write(looks::write(bytes, doc, &places), doc))
 }
 
 pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
     let (shared, places) = odf_model(doc)?;
-    craft_odf::text::export_template(&shared).map(|bytes| looks::write(bytes, doc, &places))
+    craft_odf::text::export_template(&shared).map(|bytes| sources::write(looks::write(bytes, doc, &places), doc))
 }
 
 pub fn export_flat(doc: &Document) -> Result<Vec<u8>, String> {

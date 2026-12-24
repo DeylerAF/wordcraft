@@ -25,6 +25,7 @@ pub fn is_encrypted(bytes: &[u8]) -> bool {
 }
 
 pub use model_bridge::{from_shared_model, to_shared_model};
+pub use vectors::{is_source, source_stem};
 
 /// An alternative format chunk's content, as a [`ChunkImporter`] gets it.
 pub struct AltChunk<'a> {

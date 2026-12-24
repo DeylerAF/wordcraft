@@ -315,7 +315,7 @@ fn attr_of(tag: &str, name: &str) -> Option<(Range<usize>, Range<usize>)> {
 
 /// The package `bytes` with some of its parts changed, or new: `compressed` as one that is saved is, or not
 /// at all, for one that is only read once more.
-pub(super) fn rebuilt(bytes: &[u8], changed: &[(&str, Option<String>)], compressed: bool) -> Option<Vec<u8>> {
+pub(super) fn rebuilt<T: AsRef<[u8]>>(bytes: &[u8], changed: &[(&str, Option<T>)], compressed: bool) -> Option<Vec<u8>> {
     use craft_zip::Compression::{Deflated, Stored};
     let mut package = Package::open(bytes, &Limits::DEFAULT).ok()?;
     let mut names: Vec<String> = package.names().map(str::to_string).collect();
@@ -324,10 +324,11 @@ pub(super) fn rebuilt(bytes: &[u8], changed: &[(&str, Option<String>)], compress
     let mut out = craft_zip::Writer::new();
     for name in &names {
         // the type of the file goes first and as it is; most pictures are compressed already
-        let how = if compressed && name != "mimetype" && !name.starts_with("Pictures/") { Deflated } else { Stored };
-        let new = changed.iter().find(|(part, _)| part == name).and_then(|(_, xml)| xml.as_ref());
+        let small = name.starts_with("Pictures/") && ![".svg", ".svm", ".tif", ".emf", ".wmf", ".bmp"].iter().any(|end| name.ends_with(end));
+        let how = if compressed && name != "mimetype" && !small { Deflated } else { Stored };
+        let new = changed.iter().find(|(part, _)| part == name).and_then(|(_, new)| new.as_ref());
         match new {
-            Some(xml) => out.add(name, xml.as_bytes(), how).ok()?,
+            Some(new) => out.add(name, new.as_ref(), how).ok()?,
             None => out.add(name, &package.read(name).ok()??, how).ok()?,
         }
     }

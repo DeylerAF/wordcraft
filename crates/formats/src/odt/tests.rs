@@ -820,3 +820,55 @@ fn a_table_of_an_older_word_document_reaches_out_past_the_margin() {
     doc.settings.compat_mode = Some(14);
     assert_eq!(left(&doc).as_deref(), Some("-5.40pt"));
 }
+
+/// A picture with a bitmap of it after it in its frame, as LibreOffice writes an SVG, comes back with both and leaves
+/// with its bitmap. An SVG goes to a Word file too.
+#[test]
+fn a_picture_keeps_what_it_is_a_bitmap_of() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    // a drawing, and the first bytes of a metafile of LibreOffice, of a TIFF and of a picture of a format unknown here
+    let kinds = [
+        (
+            "svg",
+            "PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMCIgaGVpZ2h0PSIxMCI+PHJlY3Qgd2lkdGg9IjIwIiBoZWlnaHQ9IjEwIiBmaWxsPSIjYzAzIi8+PC9zdmc+",
+        ),
+        ("svm", "VkNMTVRGAQAxAAAA"),
+        ("tif", "SUkqAAgAAAA="),
+        ("", "AAECAwQFBgc="),
+    ];
+    let image = |data: &str| format!("<draw:image><office:binary-data>{data}</office:binary-data></draw:image>");
+    let frame =
+        |inside: &str| format!(r#"<text:p>a<draw:frame text:anchor-type="as-char" svg:width="2cm" svg:height="1cm">{inside}</draw:frame></text:p>"#);
+    let kept =
+        |doc: &Document| doc.media.iter().find(|(name, _)| wordcraft_docx::is_source(name)).map(|(name, source)| (name.clone(), source.clone()));
+    for (ending, source) in kinds {
+        let body = frame(&format!("{}{}", image(source), image(PNG)));
+        let doc = Text { body: &body, ..Text::default() }.open();
+        let first = kept(&doc);
+        assert_eq!(first.as_ref().map(|(name, _)| name.rsplit_once('.').unwrap().1), Some(ending).filter(|ending| !ending.is_empty()));
+        for (ext, again) in saved(&doc) {
+            assert_eq!(kept(&again), first, "{ending} in {ext}");
+        }
+        let package = export(&doc).unwrap();
+        let mut package = Package::open(&package, &Limits::DEFAULT).unwrap();
+        let content = String::from_utf8(package.read("content.xml").unwrap().unwrap()).unwrap();
+        let ends = |name: &str| {
+            content.match_indices("<draw:image ").filter(|(at, _)| content[*at..].split('"').nth(1).is_some_and(|path| path.ends_with(name))).count()
+        };
+        assert_eq!((ends(".png"), content.matches("<draw:image ").count()), (1, 1 + usize::from(!ending.is_empty())), "{content}");
+        let word = wordcraft_docx::read(&wordcraft_docx::write(&doc).unwrap()).unwrap();
+        assert_eq!(kept(&word), first.filter(|_| ending == "svg"), "{ending}");
+        // without its bitmap there is no place for it
+        let mut without = doc.clone();
+        without.body = vec![para_block(Paragraph::with_text("a", CharProps::default()))];
+        let without = export(&without).unwrap();
+        assert!(ending.is_empty() || !Package::open(&without, &Limits::DEFAULT).unwrap().names().any(|name| name.ends_with(ending)));
+    }
+    // a frame with an object has its replacement picture, which is no source of anything
+    let object = format!(
+        r#"<text:p><draw:frame text:anchor-type="as-char" svg:width="2cm" svg:height="1cm"><draw:object-ole/>{}{}</draw:frame></text:p>"#,
+        image(kinds[1].1),
+        image(PNG)
+    );
+    assert_eq!(kept(&Text { body: &object, ..Text::default() }.open()), None);
+}
