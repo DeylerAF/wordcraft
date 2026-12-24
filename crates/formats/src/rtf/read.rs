@@ -14,6 +14,7 @@ mod letters;
 mod lists;
 mod look;
 mod notes;
+mod old_shapes;
 mod over;
 mod paragraphs;
 mod pictures;
@@ -200,8 +201,9 @@ impl Reader {
         let word = std::str::from_utf8(bytes.get(at..after).unwrap_or_default()).unwrap_or_default();
         let minus = bytes.get(after) == Some(&b'-');
         let digits = after + usize::from(minus);
-        let end = digits + count(digits, 10, u8::is_ascii_digit);
-        let number = std::str::from_utf8(bytes.get(digits..end).unwrap_or_default()).ok().and_then(|n| n.parse::<i64>().ok());
+        let end = digits + count(digits, usize::MAX, u8::is_ascii_digit);
+        let more = |n: i64, digit: &u8| (n * 10 + i64::from(digit & 15)).min(1 << 40);
+        let number = bytes.get(digits..end).filter(|digits| !digits.is_empty()).map(|digits| digits.iter().fold(0, more));
         let number = number.map(|n| {
             // a date is thirty-two bits, and some say it without a sign
             let wraps = matches!(word, "revdttm" | "revdttmdel" | "crdate" | "prdate") && n > i64::from(i32::MAX) && n <= i64::from(u32::MAX);

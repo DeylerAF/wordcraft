@@ -28,7 +28,7 @@ use super::bands::{Bands, Pictures, SIDES};
 use super::frames::Frames;
 use super::lists::{Counting, DIGIT, Item, LEVELS, Level, Levels, digit_of, followed_as};
 use super::looks::{MARK, NO_LINES, Says, Start, scale_double_lines};
-use super::part::{Attrs, Part, named_as_today, rebuilt, usual_prefixes};
+use super::part::{Attrs, Part, named_as_today, named_as_usual, rebuilt, usual_prefixes};
 
 /// The margin of a page that names none.
 pub(super) const PAGE_MARGIN: &str = "2cm";
@@ -51,12 +51,16 @@ const NO_FIRST: &str = "IgnoreFirstLineIndentInNumbering";
 /// is nothing to settle, and its `styles.xml` as it is then.
 pub(super) fn package(bytes: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
     let part = |name: &str| Package::open(bytes, &Limits::DEFAULT).and_then(|mut p| p.read(name)).ok().flatten().unwrap_or_default();
-    let (mut styles, mut content, own) = (part("styles.xml"), part("content.xml"), part("settings.xml"));
+    let (mut styles, mut content, mut own) = (part("styles.xml"), part("content.xml"), part("settings.xml"));
     // a file that cannot be read, or not without its password, is the shared reader's to refuse
     if content.is_empty() {
         return (None, styles);
     }
-    let renamed = [named_as_today(&mut styles), named_as_today(&mut content)];
+    let renamed = [&mut styles, &mut content].map(|part| {
+        let today = named_as_today(part);
+        named_as_usual(part).map(|usual| *part = usual).is_some() || today
+    });
+    own = named_as_usual(&own).unwrap_or(own);
     let settings = std::str::from_utf8(&own).ok().and_then(settings).unwrap_or_default();
     let mut pictures = |path: &str| Some(part(path.trim_start_matches("./"))).filter(|b| !b.is_empty());
     let changed = match (std::str::from_utf8(&styles), std::str::from_utf8(&content)) {
@@ -701,7 +705,8 @@ fn margins(attrs: &Attrs) -> Vec<(String, String)> {
         let margin = attrs.side("fo:margin", side).filter(|v| length_pt(v).is_some_and(|v| v >= 0.0)).unwrap_or(PAGE_MARGIN);
         match room {
             Some(room) => Some((name, format!("{:.2}pt", length_pt(margin)? + room))),
-            None => attrs.get(&name).is_none().then(|| (name, margin.to_string())),
+            // one in a unit that says no length of paper is none
+            None => attrs.get(&name).is_none_or(|own| length_pt(own).is_none()).then(|| (name, margin.to_string())),
         }
     };
     SIDES.into_iter().filter_map(of).collect()

@@ -43,6 +43,9 @@ impl Reader {
         // Another word may change the code page, and one that ends a paragraph has the letters
         // before it in front.
         self.finish_decoder();
+        if matches!(w, "par" | "sect" | "cell" | "nestcell") && self.high.take().is_some() {
+            self.text("\u{FFFD}");
+        }
         match w {
             "upr" => return self.st.both = true,
             "ud" => {
@@ -125,7 +128,7 @@ impl Reader {
     }
 
     fn font_table_word(&mut self, w: &str, n: i32) {
-        let page = |n: i32| u16::try_from(n).ok().filter(|page| craft_codepage::is_text_code_page(*page));
+        let page = super::letters::code_page;
         match w {
             "f" => {
                 self.end_font();
@@ -210,10 +213,9 @@ impl Reader {
     /// A word of the whole document.
     fn document_word(&mut self, w: &str, p: Option<i32>) {
         let (on, n) = (p != Some(0), p.unwrap_or(0));
-        let text_page = |n: i32| u16::try_from(n).ok().filter(|page| craft_codepage::is_text_code_page(*page));
         let settings = &mut self.doc.settings;
         match w {
-            "ansicpg" => self.ansi = text_page(n).or(self.ansi),
+            "ansicpg" => self.ansi = super::letters::code_page(n).or(self.ansi),
             "mac" if self.ansi.is_none() => self.ansi = Some(craft_codepage::MAC_ROMAN_CODE_PAGE),
             "pc" if self.ansi.is_none() => self.ansi = Some(437),
             "pca" if self.ansi.is_none() => self.ansi = Some(850),

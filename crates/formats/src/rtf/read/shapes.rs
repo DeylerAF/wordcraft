@@ -17,6 +17,7 @@ use wordcraft_doc::wordart::GradStop;
 use wordcraft_doc::{Block, InlineObject, PagePicture, Paragraph, PartKind, Watermark};
 
 use super::look::points;
+use super::old_shapes::OldShape;
 use super::pictures::Picture;
 use super::state::{Dest, Kind};
 use super::{End, Reader, names};
@@ -47,6 +48,10 @@ impl Props {
 
     fn number(&self, name: &str) -> Option<i64> {
         self.text(name)?.parse().ok()
+    }
+
+    pub(super) fn set(&mut self, name: &str, value: impl ToString) {
+        self.values.insert(name.to_string(), value.to_string());
     }
 
     fn is(&self, name: &str) -> Option<bool> {
@@ -82,17 +87,19 @@ pub(super) struct Shape {
     /// It is in a group.
     member: bool,
     /// Something was said of it.
-    said: bool,
+    pub(super) said: bool,
     /// Its left, top, right and bottom, in twips.
-    rect: [i32; 4],
-    from: (Option<Anchor>, Option<Anchor>),
+    pub(super) rect: [i32; 4],
+    pub(super) from: (Option<Anchor>, Option<Anchor>),
     /// Where from its properties say.
     ignore: (bool, bool),
-    wrap: i32,
+    pub(super) wrap: i32,
     side: i32,
     behind: bool,
-    order: i32,
-    props: Props,
+    pub(super) order: i32,
+    pub(super) props: Props,
+    /// What the words of Word 6 say of it, when it is one of those.
+    pub(super) old: Option<OldShape>,
     picture: Option<Picture>,
     story: Option<u32>,
     children: Vec<GroupChild>,
@@ -107,7 +114,13 @@ impl Reader {
             ("sv", Dest::Shape | Dest::PictProps) => self.goes_to(Dest::ShapeValue),
             ("sp", Dest::Shape | Dest::PictProps) | ("shpinst", Dest::Shape) => {}
             ("picprop", Dest::Pict) => self.st.dest = Dest::PictProps,
-            ("shptxt", Dest::Shape) => self.begin_shape_text(),
+            ("shptxt" | "dptxbxtext", Dest::Shape) => self.begin_shape_text(),
+            ("do", Dest::Body) => {
+                self.begin_shape(false);
+                if let Some(shape) = self.shapes.last_mut().filter(|_| self.st.dest == Dest::Shape) {
+                    shape.old = Some(OldShape::default());
+                }
+            }
             // what a program that reads no shapes shows
             ("shprslt", Dest::Shape) => self.st.dest = if said { Dest::Skip } else { Dest::Body },
             ("shp" | "shpgrp", Dest::Body | Dest::Shape) => self.begin_shape(w == "shpgrp"),
@@ -145,6 +158,10 @@ impl Reader {
     }
 
     pub(super) fn shape_value(&mut self, value: String) {
+        // of one in a group there may be no more than its properties
+        if let Some(shape) = self.shapes.last_mut() {
+            shape.said = true;
+        }
         if let Some(props) = self.props() {
             let name = std::mem::take(&mut props.name);
             if !name.is_empty() && !value.trim().is_empty() && props.values.len() < MAX_PROPS {
@@ -186,6 +203,7 @@ impl Reader {
             "shpwrk" => shape.side = n,
             "shpfblwtxt" => shape.behind = n != 0,
             "shpz" => shape.order = n,
+            _ if shape.old.is_some() => self.old_shape_word(w, n),
             _ => {}
         }
     }
@@ -216,6 +234,10 @@ impl Reader {
 
     pub(super) fn end_shape(&mut self) {
         let Some(at) = self.shapes.len().checked_sub(1) else { return };
+        if self.shapes.last_mut().is_some_and(|shape| !Self::settle_old_shape(shape)) {
+            self.shapes.pop();
+            return;
+        }
         let size = self.size_of(at);
         let unit = at.checked_sub(1).map_or((0.05, 0.05), |outer| self.unit_of(outer));
         let Some(mut shape) = self.shapes.pop() else { return };

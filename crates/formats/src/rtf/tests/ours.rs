@@ -1,6 +1,7 @@
 //! What the shared reader and writer do not do, or do in another way.
 
-use wordcraft_doc::para::NoteKind;
+use wordcraft_doc::fill::Fill;
+use wordcraft_doc::para::{Anchor, Float, NoteKind, ShapeKind, Wrap};
 use wordcraft_doc::props::{Align, CharProps, LineSpacing, Rgb, TextColor, VMerge, VertAlign};
 use wordcraft_doc::section::{NumFormat, SectionStart};
 use wordcraft_doc::{Block, Document, InlineObject, Paragraph, PartKind, StyleKind, Table};
@@ -248,6 +249,132 @@ fn what_is_behind_the_pages_is_kept() {
     assert_eq!((&is.text, &is.font, is.color, is.diagonal, is.semitransparent, is.size), (&was.text, &was.font, was.color, true, true, was.size));
     // it is in a header of its own, once
     assert_eq!(write(&doc).matches("gtextUNICODE").count(), 1);
+}
+
+#[test]
+fn numbers_of_many_digits_halves_of_letters_and_utf_8_are_read() {
+    let texts = |doc: &Document| paras(doc).iter().map(|p| p.text.clone()).collect::<Vec<_>>();
+    let doc = read(&file(r"\pard\plain\fs000000000000040 Large\par\pard\plain\fs99999999999999999999 All\par"));
+    assert_eq!((texts(&doc), first(paras(&doc)[0]).size), (vec!["Large".to_string(), "All".to_string()], Some(20.0)));
+    // half a letter goes with the half after it, and with no other
+    let doc = read(&file(r"\pard\plain a\u-10179?b\par\pard\plain\u-10179?\u-8704?\par\pard\plain\u-10179?\par\pard\plain c\par"));
+    assert_eq!(texts(&doc), ["a\u{FFFD}b", "\u{1F600}", "\u{FFFD}", "c"]);
+    // a document in UTF-8, whose font has the plain letters of Windows
+    let utf8 = r"{\rtf1\ansi\ansicpg65001\deff0{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset204 Arial Cyr;}}\pard\plain\f0 \'c3\'a9 é ñ\par\pard\plain\f1 \'e6\par}";
+    assert_eq!(texts(&read(utf8)), ["é é ñ", "ж"]);
+}
+
+/// The shapes of a document: what they are, their left, top, width and height, and their look.
+fn drawn(doc: &Document) -> Vec<(ShapeKind, [f32; 4], Option<Rgb>, Option<Rgb>)> {
+    let objects = paras(doc).into_iter().flat_map(|p| &p.objects);
+    let shapes = objects.filter_map(|object| match object {
+        InlineObject::Shape { kind, w, h, float, stroke, fill, .. } => {
+            let fill = fill.as_ref().and_then(|fill| if let Fill::Solid { color, .. } = fill { Some(*color) } else { None });
+            Some((*kind, [float.x, float.y, *w, *h], *stroke, fill))
+        }
+        _ => None,
+    });
+    shapes.collect()
+}
+
+#[test]
+fn the_drawings_of_word_95_are_read() {
+    let doc = read(&file(concat!(
+        r"\pard\plain Before {\*\do\dobxpage\dobypara\dodhgt8192\dptxbx\dptxbxmar72{\dptxbxtext\pard\plain In the box\par}\dpx1440\dpy720\dpxsize2880\dpysize1440",
+        r"\dpfillbgcr255\dpfillbgcg255\dpfillbgcb0\dpfillpat1\dplinew30\dplinecor0\dplinecog0\dplinecob255}after\par",
+        r"\pard\plain Group {\*\do\dobxcolumn\dobypara\dodhgt8193\dpgroup\dpcount3\dpx1000\dpy200\dpxsize4000\dpysize2000",
+        r"\dprect\dpx0\dpy0\dpxsize2000\dpysize1000\dpfillpat0\dpfillbgcr1\dplinew15\dplinecor255\dplinecog0\dplinecob0",
+        r"\dpellipse\dpx2000\dpy1000\dpxsize2000\dpysize1000\dplinehollow\dpfillbggray128\dpfillpat1",
+        r"\dpline\dpptx2000\dppty0\dpptx0\dppty1000\dpx0\dpy0\dpxsize2000\dpysize1000\dplinew15\dplinecor0\dplinecog0\dplinecob0",
+        r"\dpendgroup\dpx0\dpy0\dpxsize0\dpysize0}\par",
+        r"\pard\plain Nothing {\*\do\dobxcolumn\dobypara\dodhgt1}here\par",
+        r"\pard\plain Last {\*\do\dobxcolumn\dpx200\dpy400\dpxsize600\dpysize800\dprect}\par",
+    )));
+    let texts: Vec<&str> = paras(&doc).iter().map(|p| p.text.trim_matches('\u{FFFC}')).collect();
+    assert_eq!(texts[2], "Nothing here");
+    let shapes = drawn(&doc);
+    let blue = Some(Rgb(0, 0, 255));
+    assert_eq!(shapes[0], (ShapeKind::TextBox, [72.0, 36.0, 144.0, 72.0], blue, Some(Rgb(255, 255, 0))));
+    assert_eq!(shapes[1], (ShapeKind::Rectangle, [50.0, 10.0, 100.0, 50.0], Some(Rgb(255, 0, 0)), None));
+    assert_eq!(shapes[2], (ShapeKind::Ellipse, [150.0, 60.0, 100.0, 50.0], None, Some(Rgb(128, 128, 128))));
+    assert_eq!((shapes[3].0, shapes[3].1, shapes.len()), (ShapeKind::Line, [50.0, 10.0, 100.0, 50.0], 5));
+    assert_eq!(shapes[4].1, [10.0, 20.0, 30.0, 40.0], "its place before what it is");
+    let objects: Vec<_> = paras(&doc).into_iter().flat_map(|p| &p.objects).collect();
+    let InlineObject::Shape { float, story: Some(story), stroke_width, .. } = objects[0] else { panic!("no box") };
+    assert_eq!((float.h_rel, float.v_rel, float.wrap), (Anchor::Page, Anchor::Paragraph, Wrap::InFrontOfText));
+    assert_eq!((doc.parts[story].blocks[0].as_para().unwrap().text.as_str(), *stroke_width), ("In the box", 1.5));
+    let InlineObject::Shape { float, .. } = objects[3] else { panic!("no line") };
+    assert!(float.flip_h && !float.flip_v);
+    // one that another copies is that one
+    let twice = r"\pard\plain{\shp{\*\shpinst\shpleft0\shptop0\shpright200\shpbottom200{\sp{\sn shapeType}{\sv 1}}}{\shprslt{\*\do\dprect\dpxsize200\dpysize200}}}\par";
+    assert_eq!(drawn(&read(&file(twice))).len(), 1);
+}
+
+#[test]
+fn a_picture_that_is_cut_and_one_on_the_page_are_said_for_both_programs() {
+    let png = {
+        let mut bytes = Vec::new();
+        let image = image::RgbImage::from_pixel(8, 8, image::Rgb([200, 20, 40]));
+        image.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        bytes
+    };
+    let picture = |crop: [f32; 4], float: Float| {
+        let mut doc = read(&file(r"\pard\plain\par"));
+        doc.media.insert("image1.png".into(), std::sync::Arc::new(png.clone()));
+        let object =
+            InlineObject::Image { media: "image1.png".into(), w: 90.0, h: 60.0, alt: String::new(), float, crop, fx: Default::default(), ole: None };
+        let mut p = Paragraph::default();
+        p.insert_object(0, object, &CharProps::default()).unwrap();
+        doc.body = vec![wordcraft_doc::para_block(p)];
+        doc
+    };
+    let of = |doc: &Document| match &paras(doc)[0].objects[..] {
+        [InlineObject::Image { w, h, crop, float, .. }] => ([*w, *h], *crop, float.clone()),
+        other => panic!("{other:?}"),
+    };
+    let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.06);
+    let cut = [0.25, 0.1, 0.0, 0.3];
+    for (crop, words) in [([0.0; 4], r"\picscalex100\picscaley100"), (cut, r"\picscalex200\picscaley200")] {
+        let doc = picture(crop, Float { wrap: Wrap::Inline, ..Float::default() });
+        assert!(write(&doc).contains(words));
+        let (size, is, _) = of(&again(&doc));
+        assert!(near(&size, &[90.0, 60.0]) && near(&is, &crop), "{size:?} {is:?}");
+    }
+    let on_page = Float { wrap: Wrap::Square, h_rel: Anchor::Page, v_rel: Anchor::Margin, x: 40.0, y: 30.0, ..Float::default() };
+    let doc = picture([0.0; 4], on_page);
+    assert!(write(&doc).contains(r"\shpbxpage\shpbxignore\shpbymargin\shpbyignore\shpwr2"));
+    let (size, _, float) = of(&again(&doc));
+    assert!(near(&[size[0], size[1], float.x, float.y], &[90.0, 60.0, 40.0, 30.0]), "{size:?} {float:?}");
+    assert_eq!((float.h_rel, float.v_rel), (Anchor::Page, Anchor::Margin));
+}
+
+#[test]
+fn only_a_group_says_its_place_in_words() {
+    let sp = |name: &str, value: i32| format!(r"{{\sp{{\sn {name}}}{{\sv {value}}}}}");
+    let member = |kind: i32, at: [i32; 4]| {
+        let names = ["relLeft", "relTop", "relRight", "relBottom"];
+        let place: String = names.iter().zip(at).map(|(name, at)| sp(name, at)).collect();
+        format!(r"{{\shp{{\*\shpinst{place}{}}}}}", sp("shapeType", kind))
+    };
+    let group: String =
+        ["groupLeft", "groupTop", "groupRight", "groupBottom"].iter().zip([0, 0, 4000, 2000]).map(|(name, at)| sp(name, at)).collect();
+    let words = format!(
+        r"\pard\plain{{\shpgrp{{\*\shpinst\shpleft1000\shptop1000\shpright5000\shpbottom3000\shpbxcolumn\shpbypara\shpwr3{group}{}{}}}}}\par",
+        member(1, [0, 0, 2000, 1000]),
+        member(3, [2500, 1200, 4000, 2000])
+    );
+    let doc = read(&file(&words));
+    let (written, back) = (write(&doc), again(&doc));
+    assert_eq!((written.matches(r"\shpleft").count(), written.matches(r"\shpwrk").count(), written.matches("relLeft").count()), (1, 1, 2));
+    for doc in [&doc, &back] {
+        let [InlineObject::Group { w, h, children, .. }] = &paras(doc)[0].objects[..] else { panic!("no group") };
+        assert_eq!((*w, *h, children.len()), (200.0, 100.0, 2));
+        let place = |child: &wordcraft_doc::para::GroupChild| match child.obj {
+            InlineObject::Shape { w, h, .. } => [child.x, child.y, w, h],
+            _ => [0.0; 4],
+        };
+        assert_eq!(children.iter().map(place).collect::<Vec<_>>(), [[0.0, 0.0, 100.0, 50.0], [125.0, 60.0, 75.0, 40.0]]);
+    }
 }
 
 /// A document with one of everything that the words have.

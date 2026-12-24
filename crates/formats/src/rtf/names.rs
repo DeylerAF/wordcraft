@@ -7,7 +7,7 @@ use wordcraft_doc::section::NumFormat;
 
 /// A language's tag and the number Windows gives it (`\langN`). Of several with one tag or number
 /// the first is the one meant.
-const LANGUAGES: [(&str, u32); 74] = [
+const LANGUAGES: [(&str, u32); 197] = [
     ("en-US", 0x0409),
     ("en", 0x0409),
     ("en-GB", 0x0809),
@@ -43,7 +43,6 @@ const LANGUAGES: [(&str, u32); 74] = [
     ("ar-SA", 0x0401),
     ("bg-BG", 0x0402),
     ("ca-ES", 0x0403),
-    ("zh-TW", 0x0404),
     ("cs-CZ", 0x0405),
     ("da-DK", 0x0406),
     ("de-DE", 0x0407),
@@ -82,6 +81,130 @@ const LANGUAGES: [(&str, u32); 74] = [
     ("fa-IR", 0x0429),
     ("vi-VN", 0x042A),
     ("zh-CN", 0x0804),
+    ("zh-Hans", 0x0804),
+    ("zh-TW", 0x0404),
+    ("zh-Hant", 0x0404),
+    ("zh-HK", 0x0C04),
+    ("zh-SG", 0x1004),
+    ("zh-MO", 0x1404),
+    ("no", 0x0414),
+    ("nn-NO", 0x0814),
+    ("nl-BE", 0x0813),
+    ("sv-FI", 0x081D),
+    ("it-CH", 0x0810),
+    ("fr-LU", 0x140C),
+    ("fr-MC", 0x180C),
+    ("de-LU", 0x1007),
+    ("de-LI", 0x1407),
+    ("en-JM", 0x2009),
+    ("en-BZ", 0x2809),
+    ("en-TT", 0x2C09),
+    ("en-ZW", 0x3009),
+    ("en-PH", 0x3409),
+    ("en-HK", 0x3C09),
+    ("en-MY", 0x4409),
+    ("en-SG", 0x4809),
+    ("ar-IQ", 0x0801),
+    ("ar-EG", 0x0C01),
+    ("ar-LY", 0x1001),
+    ("ar-DZ", 0x1401),
+    ("ar-MA", 0x1801),
+    ("ar-TN", 0x1C01),
+    ("ar-OM", 0x2001),
+    ("ar-YE", 0x2401),
+    ("ar-SY", 0x2801),
+    ("ar-JO", 0x2C01),
+    ("ar-LB", 0x3001),
+    ("ar-KW", 0x3401),
+    ("ar-AE", 0x3801),
+    ("ar-BH", 0x3C01),
+    ("ar-QA", 0x4001),
+    ("ca-ES-valencia", 0x0803),
+    ("ro-MD", 0x0818),
+    ("ru-MD", 0x0819),
+    ("rm-CH", 0x0417),
+    ("hr-BA", 0x101A),
+    ("bs-Latn-BA", 0x141A),
+    ("sr-Cyrl-RS", 0x281A),
+    ("sr-RS", 0x281A),
+    ("sr-Latn-RS", 0x241A),
+    ("sr-Latn", 0x241A),
+    ("sr-Latn-CS", 0x081A),
+    ("sr-Cyrl-CS", 0x0C1A),
+    ("sq-AL", 0x041C),
+    ("ur-PK", 0x0420),
+    ("be-BY", 0x0423),
+    ("tg-Cyrl-TJ", 0x0428),
+    ("hy-AM", 0x042B),
+    ("az-Latn-AZ", 0x042C),
+    ("eu-ES", 0x042D),
+    ("hsb-DE", 0x042E),
+    ("dsb-DE", 0x082E),
+    ("mk-MK", 0x042F),
+    ("st-ZA", 0x0430),
+    ("tn-ZA", 0x0432),
+    ("xh-ZA", 0x0434),
+    ("zu-ZA", 0x0435),
+    ("af-ZA", 0x0436),
+    ("ka-GE", 0x0437),
+    ("fo-FO", 0x0438),
+    ("hi-IN", 0x0439),
+    ("mt-MT", 0x043A),
+    ("se-NO", 0x043B),
+    ("ga-IE", 0x083C),
+    ("yi-001", 0x043D),
+    ("ms-MY", 0x043E),
+    ("kk-KZ", 0x043F),
+    ("ky-KG", 0x0440),
+    ("sw-KE", 0x0441),
+    ("tk-TM", 0x0442),
+    ("uz-Latn-UZ", 0x0443),
+    ("tt-RU", 0x0444),
+    ("bn-IN", 0x0445),
+    ("bn-BD", 0x0845),
+    ("pa-IN", 0x0446),
+    ("gu-IN", 0x0447),
+    ("or-IN", 0x0448),
+    ("ta-IN", 0x0449),
+    ("te-IN", 0x044A),
+    ("kn-IN", 0x044B),
+    ("ml-IN", 0x044C),
+    ("as-IN", 0x044D),
+    ("mr-IN", 0x044E),
+    ("sa-IN", 0x044F),
+    ("mn-MN", 0x0450),
+    ("bo-CN", 0x0451),
+    ("cy-GB", 0x0452),
+    ("km-KH", 0x0453),
+    ("lo-LA", 0x0454),
+    ("my-MM", 0x0455),
+    ("gl-ES", 0x0456),
+    ("kok-IN", 0x0457),
+    ("si-LK", 0x045B),
+    ("am-ET", 0x045E),
+    ("ne-NP", 0x0461),
+    ("fy-NL", 0x0462),
+    ("ps-AF", 0x0463),
+    ("fil-PH", 0x0464),
+    ("dv-MV", 0x0465),
+    ("ha-Latn-NG", 0x0468),
+    ("yo-NG", 0x046A),
+    ("nso-ZA", 0x046C),
+    ("ba-RU", 0x046D),
+    ("lb-LU", 0x046E),
+    ("kl-GL", 0x046F),
+    ("ig-NG", 0x0470),
+    ("ti-ET", 0x0473),
+    ("la-001", 0x0476),
+    ("so-SO", 0x0477),
+    ("br-FR", 0x047E),
+    ("ug-CN", 0x0480),
+    ("mi-NZ", 0x0481),
+    ("oc-FR", 0x0482),
+    ("co-FR", 0x0483),
+    ("gsw-FR", 0x0484),
+    ("rw-RW", 0x0487),
+    ("gd-GB", 0x0491),
 ];
 
 /// The number of the language `tag`; one with only a language, or a country this does not know,
@@ -90,7 +213,9 @@ pub(super) fn lcid(tag: &str) -> Option<u32> {
     let tag = tag.trim().replace('_', "-");
     let of = |t: &str| LANGUAGES.iter().find(|(name, _)| name.eq_ignore_ascii_case(t)).map(|(_, n)| *n);
     let language = |t: &str| t.split('-').next().unwrap_or_default().to_ascii_lowercase();
-    of(&tag).or_else(|| {
+    // the way it is written is said between the language and the country
+    let shorter = || std::iter::successors(Some(tag.as_str()), |t| t.rsplit_once('-').map(|(t, _)| t)).find_map(of);
+    shorter().or_else(|| {
         let wanted = language(&tag);
         LANGUAGES.iter().find(|(name, _)| !wanted.is_empty() && language(name) == wanted).map(|(_, n)| *n)
     })
@@ -480,7 +605,12 @@ mod tests {
         for (tag, n) in [("en-US", 1033), ("es-MX", 2058), ("es-ES", 3082), ("ja-JP", 1041)] {
             assert_eq!((lcid(tag), language(n)), (Some(n), Some(tag)));
         }
-        assert_eq!((lcid("es_mx"), lcid("fr"), lcid("de-LI"), lcid("xx"), lcid("")), (Some(2058), Some(1036), Some(1031), None, None));
+        assert_eq!((lcid("es_mx"), lcid("fr"), lcid("de-XX"), lcid("xx"), lcid("")), (Some(2058), Some(1036), Some(1031), None, None));
+        // Chinese is that of China unless something says another
+        assert_eq!((lcid("zh"), lcid("zh-Hans-CN"), lcid("zh-Hant-TW"), lcid("zh-TW")), (Some(2052), Some(2052), Some(1028), Some(1028)));
+        assert_eq!((lcid("sr-RS"), lcid("sr-Latn-RS"), lcid("hi-IN"), lcid("af-ZA")), (Some(10266), Some(9242), Some(1081), Some(1078)));
+        let twice = LANGUAGES.iter().enumerate().filter(|(i, (tag, _))| LANGUAGES.iter().take(*i).any(|(t, _)| t == tag));
+        assert_eq!(twice.map(|(_, (tag, _))| *tag).collect::<Vec<_>>(), ["es-ES"]);
         assert_eq!(language(1034), Some("es-ES"), "Spanish in its old order");
         for (ours, file) in
             [("Heading 3", "heading 3"), ("TOC 1", "toc 1"), ("Footnote Text", "footnote text"), ("Title", "Title"), ("My Own", "My Own")]

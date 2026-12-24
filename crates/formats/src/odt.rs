@@ -211,6 +211,8 @@ pub fn import_flat_on(bytes: &[u8], page: &SectionProps) -> Result<Document, Str
 
 /// A flat file taken apart into a package, as the shared reader does to open one.
 fn package_of(flat: &[u8]) -> Result<Vec<u8>, String> {
+    let named = part::named_as_usual(flat);
+    let flat = named.as_deref().unwrap_or(flat);
     craft_odf::flat::to_package(flat, TEXT_MIME, &craft_odf::Limits::DEFAULT).map_err(|e| format!("FODT: {e}"))
 }
 
@@ -218,13 +220,43 @@ fn package_of(flat: &[u8]) -> Result<Vec<u8>, String> {
 /// means UTC), so a tracked change is dated by its UTC time where it is known: its `date` is the
 /// local wall-clock time Word writes in `w:date` (#6851).
 fn odf_model(doc: &Document) -> Result<craft_wordmodel::Document, String> {
-    let mut shared = crate::to_shared(&looks::mark(with_ptab_stops(doc)))?;
+    let mut shared = crate::to_shared(&looks::mark(with_ptab_stops(&with_own_bands(doc))))?;
     for r in &mut shared.revisions {
         if let Some(utc) = &r.date_utc {
             r.date = utc.clone();
         }
     }
     Ok(shared)
+}
+
+/// The document with every section naming its headers and footers. One that names none goes on with
+/// those of the section before it, and a page style of OpenDocument has its own or none: without
+/// them the pages after a section break lost theirs.
+fn with_own_bands(doc: &Document) -> std::borrow::Cow<'_, Document> {
+    type Set = wordcraft_doc::section::HeaderSet;
+    let section_of = |b: &Arc<Block>| b.as_para().is_some_and(|p| p.section.is_some());
+    if !doc.body.iter().any(section_of) {
+        return std::borrow::Cow::Borrowed(doc);
+    }
+    fn go_on(own: &mut Set, before: &mut Set) {
+        for (own, before) in [(&mut own.default, &mut before.default), (&mut own.first, &mut before.first), (&mut own.even, &mut before.even)] {
+            *own = own.or(*before);
+            *before = *own;
+        }
+    }
+    let mut out = doc.clone();
+    let (mut headers, mut footers) = (Set::default(), Set::default());
+    for block in out.body.iter_mut().filter(|b| section_of(b)) {
+        if let Block::Para(p) = Arc::make_mut(block)
+            && let Some(section) = p.section.as_deref_mut()
+        {
+            go_on(&mut section.headers, &mut headers);
+            go_on(&mut section.footers, &mut footers);
+        }
+    }
+    go_on(&mut out.last_section.headers, &mut headers);
+    go_on(&mut out.last_section.footers, &mut footers);
+    std::borrow::Cow::Owned(out)
 }
 
 /// The document with a tab stop for each positional tab (`w:ptab`). ODF has no positional tab:

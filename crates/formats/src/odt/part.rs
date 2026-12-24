@@ -29,6 +29,108 @@ pub(super) fn named_as_today(part: &mut Vec<u8>) -> bool {
     true
 }
 
+/// Gives the elements and attributes of a part the prefixes that every program writes, where its
+/// root names those namespaces by others: a script that has read a file with a library of XML may
+/// save it with `ns0:`, `ns1:` and so on. `None` where it has those, or cannot be read.
+pub(super) fn named_as_usual(part: &[u8]) -> Option<Vec<u8>> {
+    std::str::from_utf8(part).ok().and_then(with_usual_prefixes).map(String::into_bytes)
+}
+
+/// The start of the root element's tag in a part, and its end.
+fn root_of(text: &str) -> Option<Range<usize>> {
+    let (from, _) = text.match_indices('<').find(|(i, _)| !text.get(i + 1..).is_some_and(|t| t.starts_with(['?', '!'])))?;
+    Some(from..from + text.get(from..)?.find('>')?)
+}
+
+/// The names of a tag's attributes, each with the bytes it is at, and their values.
+fn attributes(tag: &str) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let mut at = tag.find(|c: char| c.is_ascii_whitespace()).unwrap_or(tag.len());
+    std::iter::from_fn(move || {
+        let rest = tag.get(at..)?;
+        let from = at + rest.find(|c: char| !c.is_ascii_whitespace())?;
+        let equals = from + tag.get(from..)?.find('=')?;
+        let quote = equals + tag.get(equals..)?.find(['"', '\''])?;
+        let mark = tag.get(quote..)?.chars().next()?;
+        let end = quote + 1 + tag.get(quote + 1..)?.find(mark)?;
+        at = end + 1;
+        let name = tag.get(from..equals)?.trim_end();
+        Some((from..from + name.len(), tag.get(quote + 1..end)?))
+    })
+}
+
+/// A part with the usual prefixes; `None` where it has them, or where one stands for something else.
+fn with_usual_prefixes(text: &str) -> Option<String> {
+    let root = text.get(root_of(text)?)?;
+    let mut said: Vec<(&str, &str)> = Vec::new();
+    for (name, uri) in attributes(root) {
+        match root.get(name)? {
+            "xmlns" => said.push(("", uri)),
+            name => said.extend(name.strip_prefix("xmlns:").map(|prefix| (prefix, uri))),
+        }
+    }
+    let usual = |uri: &str| NAMESPACES.iter().find(|(_, known)| *known == uri).map(|(prefix, _)| *prefix);
+    let new: Vec<(&str, &str)> = said.iter().filter_map(|(prefix, uri)| Some((*prefix, usual(uri)?)).filter(|(old, new)| old != new)).collect();
+    if new.is_empty() || new.iter().any(|(_, new)| said.iter().any(|(prefix, _)| prefix == new)) {
+        return None;
+    }
+    let of = |prefix: &str| new.iter().find(|(old, _)| *old == prefix).map(|(_, new)| *new);
+    // the name of an element without a prefix is of the namespace said without one, that of an
+    // attribute of none
+    let renamed = |name: &str, element: bool| match name.split_once(':') {
+        Some(("xmlns", prefix)) => of(prefix).map(|new| format!("xmlns:{new}")),
+        Some((prefix, rest)) => of(prefix).map(|new| format!("{new}:{rest}")),
+        None if name == "xmlns" => of("").map(|new| format!("xmlns:{new}")),
+        None if element => of("").map(|new| format!("{new}:{name}")),
+        None => None,
+    };
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        out.push_str(rest.get(..start)?);
+        rest = rest.get(start..)?;
+        // what is no tag stays as it is
+        let whole = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>"), ("<!", ">")].into_iter().find(|(open, _)| rest.starts_with(open));
+        if let Some((_, close)) = whole {
+            let end = rest.find(close)? + close.len();
+            out.push_str(rest.get(..end)?);
+            rest = rest.get(end..)?;
+            continue;
+        }
+        let end = end_of_tag(rest)?;
+        let tag = rest.get(..end)?;
+        rest = rest.get(end..)?;
+        let from = if tag.starts_with("</") { 2 } else { 1 };
+        let to = from + tag.get(from..)?.find(|c: char| c.is_ascii_whitespace() || matches!(c, '>' | '/'))?;
+        out.push_str(tag.get(..from)?);
+        let name = tag.get(from..to)?;
+        out.push_str(renamed(name, true).as_deref().unwrap_or(name));
+        let mut last = to;
+        for (at, _) in attributes(tag) {
+            out.push_str(tag.get(last..at.start)?);
+            let name = tag.get(at.clone())?;
+            out.push_str(renamed(name, false).as_deref().unwrap_or(name));
+            last = at.end;
+        }
+        out.push_str(tag.get(last..)?);
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// Where the tag at the start of `text` ends: a value may have a `>`.
+fn end_of_tag(text: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, byte) in text.bytes().enumerate() {
+        match (quote, byte) {
+            (None, b'>') => return Some(at + 1),
+            (None, b'"' | b'\'') => quote = Some(byte),
+            (Some(open), _) if open == byte => quote = None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Does a root element's tag name the namespaces used here by their usual prefixes?
 pub(super) fn usual_prefixes(tag: &str) -> bool {
     names(tag, &["fo", "style", "text"])
@@ -89,8 +191,7 @@ impl<'a> Part<'a> {
 
     /// Does the part have the namespaces of drawings by their usual prefixes?
     pub(super) fn names_drawings(&self) -> bool {
-        let root = self.text.match_indices('<').find(|(i, _)| !self.text.get(i + 1..).is_some_and(|t| t.starts_with(['?', '!'])));
-        let tag = root.and_then(|(i, _)| self.text.get(i..i + self.text.get(i..)?.find('>')?));
+        let tag = root_of(self.text).and_then(|root| self.text.get(root));
         tag.is_some_and(|tag| names(tag, &["draw", "svg", "xlink"]))
     }
 

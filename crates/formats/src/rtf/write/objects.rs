@@ -138,7 +138,12 @@ impl Writer<'_> {
         if !alt.is_empty() {
             let _ = write!(out, "{{\\*\\picprop{{\\sp{{\\sn wzDescription}}{{\\sv {}}}}}}}", esc(alt));
         }
-        out.push_str("\\picscalex100\\picscaley100");
+        // one that is cut is said half as large and shown at twice that: LibreOffice takes what is
+        // cut from the size only where the scale is not 100
+        let cut = [left, top, right, bottom].iter().any(|cut| *cut != 0.0);
+        let (scale, share) = if cut { (200, 0.5) } else { (100, 1.0) };
+        let (whole_w, whole_h) = (whole_w * share, whole_h * share);
+        let _ = write!(out, "\\picscalex{scale}\\picscaley{scale}");
         for (word, cut) in [("piccropl", left * whole_w), ("piccropr", right * whole_w), ("piccropt", top * whole_h), ("piccropb", bottom * whole_h)]
         {
             let _ = write!(out, "\\{word}{}", twips(cut));
@@ -225,8 +230,11 @@ impl Writer<'_> {
             props.number(name, twips(at));
         }
         let shape = self.shape_of(&child.obj, depth)?;
-        let (head, rest) = shape.split_once("\\shpinst")?;
-        Some(format!("{head}\\shpinst{}{rest}", props.0))
+        // the words of a place are not for a member: LibreOffice goes by them and draws it smaller
+        let (head, rest) = shape.split_once("\\shpleft")?;
+        let (_, rest) = rest.split_once("\\shplid")?;
+        let (number, rest) = rest.split_at(rest.find('{')?);
+        Some(format!("{head}\\shplid{number}{}{rest}", props.0))
     }
 
     /// Where a drawing stands from its anchor. For one that is aligned with it, where that puts
@@ -305,7 +313,7 @@ impl Writer<'_> {
         }
         let in_header = self.open.iter().any(|id| self.doc.parts.get(id).is_some_and(|p| matches!(p.kind, PartKind::Header | PartKind::Footer)));
         let _ = write!(out, "\\shpfhdr{}", i64::from(in_header));
-        out.push_str(place_words(float));
+        out.push_str(&place_words(float, !inline && kind == PICTURE));
         let _ = write!(out, "\\shpz{}\\shplid{number}", float.z.min(i32::MAX as u32));
         if members.is_none() {
             props.number("shapeType", i64::from(kind));
@@ -330,19 +338,36 @@ fn describe(text: &str, props: &mut Props) {
     }
 }
 
-/// What a shape's place is measured from, and how the text goes around it.
-fn place_words(float: &Float) -> &'static str {
-    match (float.wrap, float.wrap_text) {
-        (Wrap::TopAndBottom, _) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr1\\shpwrk0\\shpfblwtxt0",
-        (Wrap::Square, WrapText::BothSides) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr2\\shpwrk0\\shpfblwtxt0",
-        (Wrap::Square, WrapText::Left) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr2\\shpwrk1\\shpfblwtxt0",
-        (Wrap::Square, WrapText::Right) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr2\\shpwrk2\\shpfblwtxt0",
-        (Wrap::Square, WrapText::Largest) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr2\\shpwrk3\\shpfblwtxt0",
-        (Wrap::Tight, _) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr4\\shpwrk0\\shpfblwtxt0",
-        (Wrap::Through, _) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr5\\shpwrk0\\shpfblwtxt0",
-        (Wrap::BehindText, _) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr3\\shpwrk0\\shpfblwtxt1",
-        (Wrap::Inline | Wrap::InFrontOfText, _) => "\\shpbxcolumn\\shpbxignore\\shpbypara\\shpbyignore\\shpwr3\\shpwrk0\\shpfblwtxt0",
-    }
+/// What a shape's place is measured from, and how the text goes around it. The first is in its
+/// properties, which go before these words (`\shpbxignore`); LibreOffice places a `picture` by the
+/// words alone, and takes them for another thing in what is none.
+fn place_words(float: &Float, picture: bool) -> String {
+    let across = match float.h_rel {
+        Anchor::Page | Anchor::LeftMargin if picture => "page",
+        Anchor::Margin if picture => "margin",
+        _ => "column",
+    };
+    let down = match float.v_rel {
+        Anchor::Page | Anchor::TopMargin if picture => "page",
+        Anchor::Margin if picture => "margin",
+        _ => "para",
+    };
+    let wrap = match float.wrap {
+        Wrap::TopAndBottom => 1,
+        Wrap::Square => 2,
+        Wrap::Tight => 4,
+        Wrap::Through => 5,
+        Wrap::Inline | Wrap::InFrontOfText | Wrap::BehindText => 3,
+    };
+    let side = match float.wrap_text {
+        _ if float.wrap != Wrap::Square => 0,
+        WrapText::BothSides => 0,
+        WrapText::Left => 1,
+        WrapText::Right => 2,
+        WrapText::Largest => 3,
+    };
+    let below = i32::from(float.wrap == Wrap::BehindText);
+    format!("\\shpbx{across}\\shpbxignore\\shpby{down}\\shpbyignore\\shpwr{wrap}\\shpwrk{side}\\shpfblwtxt{below}")
 }
 
 fn place_props(float: &Float, inline: bool, props: &mut Props) {

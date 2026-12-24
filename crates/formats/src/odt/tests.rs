@@ -9,7 +9,7 @@ use wordcraft_doc::para::{Anchor, COLUMN_BREAK, Float, InlineObject};
 use wordcraft_doc::props::{Border, BorderStyle, Borders, Rgb, TabAlign, TabLeader, TabStop};
 use wordcraft_doc::section::SectionProps;
 use wordcraft_doc::styles::{Style, StyleKind};
-use wordcraft_doc::{Block, CharProps, Document, Paragraph, para_block};
+use wordcraft_doc::{Block, CharProps, Document, Paragraph, PartKind, para_block};
 
 use super::{export, export_flat, import, import_flat, settle};
 
@@ -123,6 +123,9 @@ fn a_page_that_names_no_margins_has_two_centimetres_of_them() {
     assert!(all(kept, [2.5, 1.5, 1.5, 1.5]), "{kept:?}");
     let kept = margins(&format!(r#"<style:page-layout-properties {size} fo:padding-left="0.5cm"/>"#));
     assert!(all(kept, [2.0, 2.0, 2.5, 2.0]), "{kept:?}");
+    // a length that is none of paper
+    let odd = margins(&format!(r#"<style:page-layout-properties {size} fo:margin-top="2em" fo:margin-left="10%" fo:margin-right="1cm"/>"#));
+    assert!(all(odd, [2.0, 2.0, 2.0, 1.0]), "{odd:?}");
 }
 
 /// A list as OpenOffice wrote it before its version 3 (`text:space-before` and so on), and
@@ -561,6 +564,65 @@ fn the_first_names_of_the_namespaces_are_known() {
     let doc = import_flat(old.as_bytes()).unwrap();
     assert_eq!(doc.styles.get("Heading1").unwrap().para.page_break_before, Some(true));
     assert!(near(doc.last_section.margin_left, cm(1.0)));
+}
+
+/// What a library of XML makes of a file that it saves: every namespace by a prefix of its own.
+#[test]
+fn a_file_with_other_prefixes_is_read_the_same() {
+    let list = r#"<text:list-style style:name="L"><text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="1cm" text:min-label-width="0.5cm"/></text:list-level-style-bullet></text:list-style>"#;
+    let body = r#"<!-- <text:p> --><text:list text:style-name="L"><text:list-item><text:p>a &gt; b</text:p></text:list-item></text:list><text:p text:style-name='Standard'>c<text:tab/>d</text:p>"#;
+    let usual = Text { settings: "AddParaTableSpacing=false", automatic: list, body, ..Text::default() }.flat();
+    let prefixes = ["office", "style", "text", "table", "draw", "fo", "svg", "xlink", "config", "ooo"];
+    let other = prefixes.iter().enumerate().fold(usual.clone(), |xml, (n, prefix)| {
+        let new = format!("ns{n}");
+        [("<", ":"), ("</", ":"), (" ", ":"), ("xmlns:", "=")]
+            .iter()
+            .fold(xml, |xml, (before, after)| xml.replace(&format!("{before}{prefix}{after}"), &format!("{before}{new}{after}")))
+    });
+    // one of them may be the one without a prefix
+    let bare = usual.replace("xmlns:text=", "xmlns=").replace("<text:", "<").replace("</text:", "</");
+    let bare =
+        bare.replace(" text:", " t:").replace("<office:document ", r#"<office:document xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0" "#);
+    let read = |xml: &str| {
+        let doc = import_flat(xml.as_bytes()).unwrap();
+        let s = &doc.last_section;
+        let page = [s.page_w, s.page_h, s.margin_left, s.margin_top];
+        let texts: Vec<String> = doc.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect();
+        (page, texts, indents(&doc, 0), doc.settings.clone())
+    };
+    let wanted = read(&usual);
+    assert!(near(wanted.0[0], cm(10.0)) && near(wanted.0[2], cm(1.0)) && near(wanted.2.0, cm(1.5)), "{wanted:?}");
+    assert_eq!(wanted.1, ["a > b", "c\td"]);
+    assert!(other.contains("<ns0:document ") && !other.contains("<style:"));
+    assert_eq!(read(&other), wanted);
+    assert_eq!(read(&bare), wanted);
+}
+
+/// The section after a break goes on with the headers of the one before it, and a page style of
+/// OpenDocument has its own.
+#[test]
+fn the_pages_after_a_break_keep_their_headers() {
+    let mut doc = Document::new();
+    let text = |text: &str| vec![para_block(Paragraph::with_text(text, CharProps::default()))];
+    let (top, first, foot) =
+        (doc.add_part(PartKind::Header, text("Top")), doc.add_part(PartKind::Header, text("First")), doc.add_part(PartKind::Footer, text("Foot")));
+    let mut p = Paragraph::with_text("one", CharProps::default());
+    let mut section = SectionProps { title_page: true, ..SectionProps::default() };
+    (section.headers.default, section.headers.first) = (Some(top), Some(first));
+    p.section = Some(Box::new(section));
+    let mut q = Paragraph::with_text("two", CharProps::default());
+    let mut section = SectionProps::default();
+    section.footers.default = Some(foot);
+    q.section = Some(Box::new(section));
+    doc.body = vec![para_block(p), para_block(q), text("three").remove(0)];
+    doc.last_section.title_page = true;
+    let says = |blocks: &[Arc<Block>]| blocks.iter().filter_map(|b| b.as_para()).map(|p| p.text.clone()).collect::<String>();
+    for (kind, back) in saved(&doc) {
+        let sections = back.sections();
+        let bands: Vec<_> = sections.iter().map(|(_, s)| (says(header_of(&back, s)), says(footer_of(&back, s)))).collect();
+        let of = |header: &str, footer: &str| (header.to_string(), footer.to_string());
+        assert_eq!(bands, [of("Top", ""), of("Top", "Foot"), of("Top", "Foot")], "{kind}");
+    }
 }
 
 /// A file that says everything is read as it is, and what cannot be read is refused as before.

@@ -17,8 +17,19 @@ const MAX_CODE: usize = 4096;
 /// Most letters of a text of the document's information.
 const MAX_INFO: usize = 64 << 10;
 
+/// The number of UTF-8 among the code pages.
+const UTF8: u16 = 65_001;
+
+/// The code page that a file says; none for one that is not known.
+pub(super) fn code_page(n: i32) -> Option<u16> {
+    u16::try_from(n).ok().filter(|page| *page == UTF8 || craft_codepage::is_text_code_page(*page))
+}
+
 /// How a code page with letters of more than one byte is read; none for the others.
 fn multibyte(code_page: u16) -> Option<&'static Encoding> {
+    if code_page == UTF8 {
+        return Some(encoding_rs::UTF_8);
+    }
     Encoding::for_label(craft_codepage::multibyte_encoding_name(code_page)?.as_bytes())
 }
 
@@ -32,9 +43,11 @@ fn add(to: &mut String, text: &str, most: usize) {
 }
 
 impl Reader {
-    /// The code page of the font of the letters, else that of the document's font, else its own.
+    /// The code page of the font of the letters, else that of the document's font, else its own. A
+    /// font of the plain letters of Windows says nothing against a document that is in UTF-8.
     fn code_page(&self) -> u16 {
-        self.st.code_page.or_else(|| self.font_pages.get(&self.default_font).copied()).or(self.ansi).unwrap_or(1252)
+        let of_font = self.st.code_page.or_else(|| self.font_pages.get(&self.default_font).copied());
+        of_font.filter(|page| *page != 1252 || self.ansi != Some(UTF8)).or(self.ansi).unwrap_or(1252)
     }
 
     /// A byte that the file says in two digits.
@@ -154,6 +167,13 @@ impl Reader {
 
     /// Letters, where they go.
     pub(super) fn text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        // half a letter goes with the half right after it, and with no other
+        if self.high.take().is_some() {
+            self.text("\u{FFFD}");
+        }
         match self.st.dest {
             Dest::Body => {
                 let look = self.look();

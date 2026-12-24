@@ -6,7 +6,7 @@ use super::state::{Band, Change, CommentWord, Dest, MAX_ENTRIES, MAX_GROUPS, MAX
 use super::{End, Reader};
 
 /// Destinations with nothing for a document.
-const LEFT_OUT: [&str; 61] = [
+const LEFT_OUT: [&str; 60] = [
     "pntext",
     "listtext",
     "nonshppict",
@@ -46,7 +46,6 @@ const LEFT_OUT: [&str; 61] = [
     "htmltag",
     "pnseclvl",
     "pgptbl",
-    "do",
     "nonesttables",
     "ftnsep",
     "ftnsepc",
