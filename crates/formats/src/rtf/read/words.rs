@@ -135,7 +135,7 @@ impl Reader {
                 self.font = (n, None);
                 self.st.code_page = None;
             }
-            "fcharset" => self.font.1 = craft_codepage::charset_code_page(n),
+            "fcharset" => self.font.1 = self.charset(n),
             "cpg" => self.font.1 = page(n).or(self.font.1),
             _ => return,
         }

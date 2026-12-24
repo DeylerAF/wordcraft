@@ -112,7 +112,11 @@ impl Reader {
 
     pub(super) fn close(&mut self) {
         self.finish_decoder();
-        (self.skip, self.high) = (0, None);
+        self.skip = 0;
+        // the other half of a letter of the text may be in the next group
+        if self.st.dest != Dest::Body {
+            self.high = None;
+        }
         if self.deeper > 0 {
             self.deeper -= 1;
             return;

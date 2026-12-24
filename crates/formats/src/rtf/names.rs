@@ -7,7 +7,7 @@ use wordcraft_doc::section::NumFormat;
 
 /// A language's tag and the number Windows gives it (`\langN`). Of several with one tag or number
 /// the first is the one meant.
-const LANGUAGES: [(&str, u32); 197] = [
+const LANGUAGES: [(&str, u32); 205] = [
     ("en-US", 0x0409),
     ("en", 0x0409),
     ("en-GB", 0x0809),
@@ -131,12 +131,18 @@ const LANGUAGES: [(&str, u32); 197] = [
     ("sr-Latn", 0x241A),
     ("sr-Latn-CS", 0x081A),
     ("sr-Cyrl-CS", 0x0C1A),
+    ("sr-Latn-BA", 0x181A),
+    ("sr-Cyrl-BA", 0x1C1A),
+    ("sr-Latn-ME", 0x2C1A),
+    ("sr-Cyrl-ME", 0x301A),
+    ("bs-Cyrl-BA", 0x201A),
     ("sq-AL", 0x041C),
     ("ur-PK", 0x0420),
     ("be-BY", 0x0423),
     ("tg-Cyrl-TJ", 0x0428),
     ("hy-AM", 0x042B),
     ("az-Latn-AZ", 0x042C),
+    ("az-Cyrl-AZ", 0x082C),
     ("eu-ES", 0x042D),
     ("hsb-DE", 0x042E),
     ("dsb-DE", 0x082E),
@@ -159,10 +165,12 @@ const LANGUAGES: [(&str, u32); 197] = [
     ("sw-KE", 0x0441),
     ("tk-TM", 0x0442),
     ("uz-Latn-UZ", 0x0443),
+    ("uz-Cyrl-UZ", 0x0843),
     ("tt-RU", 0x0444),
     ("bn-IN", 0x0445),
     ("bn-BD", 0x0845),
     ("pa-IN", 0x0446),
+    ("pa-Arab-PK", 0x0846),
     ("gu-IN", 0x0447),
     ("or-IN", 0x0448),
     ("ta-IN", 0x0449),
@@ -213,9 +221,11 @@ pub(super) fn lcid(tag: &str) -> Option<u32> {
     let tag = tag.trim().replace('_', "-");
     let of = |t: &str| LANGUAGES.iter().find(|(name, _)| name.eq_ignore_ascii_case(t)).map(|(_, n)| *n);
     let language = |t: &str| t.split('-').next().unwrap_or_default().to_ascii_lowercase();
-    // the way it is written is said between the language and the country
+    // the way it is written is said between the language and the country, which may say it too
+    let without =
+        || tag.split_once('-').and_then(|(l, rest)| rest.split_once('-').filter(|(way, _)| way.len() == 4).map(|(_, c)| format!("{l}-{c}")));
     let shorter = || std::iter::successors(Some(tag.as_str()), |t| t.rsplit_once('-').map(|(t, _)| t)).find_map(of);
-    shorter().or_else(|| {
+    of(&tag).or_else(|| of(&without()?)).or_else(shorter).or_else(|| {
         let wanted = language(&tag);
         LANGUAGES.iter().find(|(name, _)| !wanted.is_empty() && language(name) == wanted).map(|(_, n)| *n)
     })
@@ -608,7 +618,15 @@ mod tests {
         assert_eq!((lcid("es_mx"), lcid("fr"), lcid("de-XX"), lcid("xx"), lcid("")), (Some(2058), Some(1036), Some(1031), None, None));
         // Chinese is that of China unless something says another
         assert_eq!((lcid("zh"), lcid("zh-Hans-CN"), lcid("zh-Hant-TW"), lcid("zh-TW")), (Some(2052), Some(2052), Some(1028), Some(1028)));
+        assert_eq!(
+            (lcid("zh-Hant-HK"), lcid("zh-Hant-MO"), lcid("zh-Hans-SG"), lcid("zh-Hant-XX")),
+            (Some(3076), Some(5124), Some(4100), Some(1028))
+        );
         assert_eq!((lcid("sr-RS"), lcid("sr-Latn-RS"), lcid("hi-IN"), lcid("af-ZA")), (Some(10266), Some(9242), Some(1081), Some(1078)));
+        assert_eq!(
+            (lcid("sr-Latn-BA"), lcid("sr-Cyrl-BA"), lcid("sr-Latn-XX"), lcid("ca-ES-valencia")),
+            (Some(6170), Some(7194), Some(9242), Some(2051))
+        );
         let twice = LANGUAGES.iter().enumerate().filter(|(i, (tag, _))| LANGUAGES.iter().take(*i).any(|(t, _)| t == tag));
         assert_eq!(twice.map(|(_, (tag, _))| *tag).collect::<Vec<_>>(), ["es-ES"]);
         assert_eq!(language(1034), Some("es-ES"), "Spanish in its old order");

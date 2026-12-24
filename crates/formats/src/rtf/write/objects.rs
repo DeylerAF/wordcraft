@@ -3,6 +3,7 @@
 //! A picture in the line is a `\pict`. Everything else is a shape (`\shp`): its place in words of
 //! its own and all the rest in named properties, those of the drawings of Office (MS-ODRAW).
 
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -62,7 +63,7 @@ impl Props {
 /// How a picture is kept, its bytes, and its size in the units of its kind.
 struct Picture<'a> {
     word: &'static str,
-    data: std::borrow::Cow<'a, [u8]>,
+    data: Cow<'a, [u8]>,
     size: (i64, i64),
 }
 
@@ -194,7 +195,7 @@ impl Writer<'_> {
                 props.switch("fFilled", false);
                 let alt = if alt.is_empty() { &float.alt.text } else { alt };
                 describe(alt, &mut props);
-                Some(self.shp(Drawn { kind: PICTURE, size: (*w, *h), float, props, story: None }, None))
+                Some(self.shp(Drawn { kind: PICTURE, size: (*w, *h), float: &self.on_paper(float, (*w, *h)), props, story: None }, None))
             }
             InlineObject::Shape { kind, w, h, fill, stroke, stroke_width, float, story, freeform, extra, .. } => {
                 let mut props = Props::default();
@@ -251,8 +252,8 @@ impl Writer<'_> {
         let down = match float.v_rel {
             Anchor::Page => s.page_h,
             Anchor::Margin => s.page_h - s.margin_top - s.margin_bottom,
-            Anchor::TopMargin => s.margin_top,
-            Anchor::BottomMargin => s.margin_bottom,
+            Anchor::TopMargin | Anchor::InsideMargin => s.margin_top,
+            Anchor::BottomMargin | Anchor::OutsideMargin => s.margin_bottom,
             _ => h,
         };
         let at = |align: Option<FloatAlign>, offset: f32, room: f32| match align {
@@ -262,6 +263,34 @@ impl Writer<'_> {
             Some(FloatAlign::End | FloatAlign::Outside) => room,
         };
         (at(float.h_align, float.x, across - w), at(float.v_align, float.y, down - h))
+    }
+
+    /// Where a picture stands, from the edges of the paper when it does from a margin that no word
+    /// of a place is for ([`place_words`]).
+    fn on_paper<'f>(&self, float: &'f Float, size: (f32, f32)) -> Cow<'f, Float> {
+        let s = self.section;
+        let across = match float.h_rel {
+            Anchor::RightMargin | Anchor::OutsideMargin => Some(s.page_w - s.margin_right),
+            Anchor::InsideMargin => Some(0.0),
+            _ => None,
+        };
+        let down = match float.v_rel {
+            Anchor::BottomMargin | Anchor::OutsideMargin => Some(s.page_h - s.margin_bottom),
+            Anchor::InsideMargin => Some(0.0),
+            _ => None,
+        };
+        if float.wrap == Wrap::Inline || (across.is_none() && down.is_none()) {
+            return Cow::Borrowed(float);
+        }
+        let (x, y) = self.place(float, size);
+        let mut float = float.clone();
+        if let Some(from) = across {
+            (float.h_rel, float.h_align, float.x) = (Anchor::Page, None, from + x);
+        }
+        if let Some(from) = down {
+            (float.v_rel, float.v_align, float.y) = (Anchor::Page, None, from + y);
+        }
+        Cow::Owned(float)
     }
 
     /// How large a picture is by itself, in points.

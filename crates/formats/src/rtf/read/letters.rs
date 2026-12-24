@@ -43,11 +43,15 @@ fn add(to: &mut String, text: &str, most: usize) {
 }
 
 impl Reader {
-    /// The code page of the font of the letters, else that of the document's font, else its own. A
-    /// font of the plain letters of Windows says nothing against a document that is in UTF-8.
+    /// The code page of the font of the letters, else that of the document's font, else its own.
     fn code_page(&self) -> u16 {
-        let of_font = self.st.code_page.or_else(|| self.font_pages.get(&self.default_font).copied());
-        of_font.filter(|page| *page != 1252 || self.ansi != Some(UTF8)).or(self.ansi).unwrap_or(1252)
+        self.st.code_page.or_else(|| self.font_pages.get(&self.default_font).copied()).or(self.ansi).unwrap_or(1252)
+    }
+
+    /// The code page of the letters of a font of the character set `n`. The plain ones of Windows
+    /// say nothing against a document that is in UTF-8.
+    pub(super) fn charset(&self, n: i32) -> Option<u16> {
+        craft_codepage::charset_code_page(n).map(|page| if page == 1252 { self.ansi.filter(|own| *own == UTF8).unwrap_or(page) } else { page })
     }
 
     /// A byte that the file says in two digits.

@@ -1,7 +1,7 @@
 //! What the shared reader and writer do not do, or do in another way.
 
 use wordcraft_doc::fill::Fill;
-use wordcraft_doc::para::{Anchor, Float, NoteKind, ShapeKind, Wrap};
+use wordcraft_doc::para::{Anchor, Float, FloatAlign, NoteKind, ShapeKind, Wrap};
 use wordcraft_doc::props::{Align, CharProps, LineSpacing, Rgb, TextColor, VMerge, VertAlign};
 use wordcraft_doc::section::{NumFormat, SectionStart};
 use wordcraft_doc::{Block, Document, InlineObject, Paragraph, PartKind, StyleKind, Table};
@@ -259,9 +259,15 @@ fn numbers_of_many_digits_halves_of_letters_and_utf_8_are_read() {
     // half a letter goes with the half after it, and with no other
     let doc = read(&file(r"\pard\plain a\u-10179?b\par\pard\plain\u-10179?\u-8704?\par\pard\plain\u-10179?\par\pard\plain c\par"));
     assert_eq!(texts(&doc), ["a\u{FFFD}b", "\u{1F600}", "\u{FFFD}", "c"]);
+    // they may be in two groups, each with its look
+    let doc = read(&file(r"\pard\plain a{\b\u-10179?}{\b\u-8704?}b{\u-10179?}c\par"));
+    assert_eq!(texts(&doc), ["a\u{1F600}b\u{FFFD}c"]);
     // a document in UTF-8, whose font has the plain letters of Windows
     let utf8 = r"{\rtf1\ansi\ansicpg65001\deff0{\fonttbl{\f0\fcharset0 Arial;}{\f1\fcharset204 Arial Cyr;}}\pard\plain\f0 \'c3\'a9 é ñ\par\pard\plain\f1 \'e6\par}";
     assert_eq!(texts(&read(utf8)), ["é é ñ", "ж"]);
+    // and one that says that of its letters
+    let own = utf8.replace(r"\f0\fcharset0 Arial", r"\f0\fcharset0\cpg1252 Arial").replace(r"\'c3\'a9 é ñ", r"\'e9");
+    assert_eq!(texts(&read(&own)), ["é", "ж"]);
 }
 
 /// The shapes of a document: what they are, their left, top, width and height, and their look.
@@ -346,6 +352,20 @@ fn a_picture_that_is_cut_and_one_on_the_page_are_said_for_both_programs() {
     let (size, _, float) = of(&again(&doc));
     assert!(near(&[size[0], size[1], float.x, float.y], &[90.0, 60.0, 40.0, 30.0]), "{size:?} {float:?}");
     assert_eq!((float.h_rel, float.v_rel), (Anchor::Page, Anchor::Margin));
+    // no word is for the other margins: what stands in one is measured from the paper
+    let in_margins = Float {
+        wrap: Wrap::Square,
+        h_rel: Anchor::RightMargin,
+        v_rel: Anchor::BottomMargin,
+        h_align: Some(FloatAlign::End),
+        y: 5.0,
+        ..Float::default()
+    };
+    let doc = picture([0.0; 4], in_margins);
+    let page = &doc.last_section;
+    let (_, _, float) = of(&again(&doc));
+    assert!(near(&[float.x, float.y], &[page.page_w - 90.0, page.page_h - page.margin_bottom + 5.0]), "{float:?}");
+    assert_eq!((float.h_rel, float.v_rel, float.h_align), (Anchor::Page, Anchor::Page, None));
 }
 
 #[test]
