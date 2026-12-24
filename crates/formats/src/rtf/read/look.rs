@@ -363,10 +363,29 @@ impl Reader {
             }
             _ => {}
         }
+        // Word writes a wrap word on every paragraph, framed or not, so it makes no frame by
+        // itself: it is kept until a frame word makes one, and a frame is what its wrap is.
+        let wrap = match w {
+            "nowrap" => Some("notBeside"),
+            "overlay" => Some("none"),
+            "wrapdefault" => Some("auto"),
+            "wraparound" => Some("around"),
+            "wraptight" => Some("tight"),
+            "wrapthrough" => Some("through"),
+            _ => None,
+        };
+        if let Some(wrap) = wrap {
+            self.st.par.frame_wrap = Some(wrap);
+            if let Some(frame) = self.par().frame.as_mut() {
+                frame.wrap = wrap.into();
+            }
+            return true;
+        }
+        let wrap = self.st.par.frame_wrap.unwrap_or("around");
         let frame = self.par().frame.get_or_insert_with(|| TextFrame {
             h_anchor: "text".into(),
             v_anchor: "text".into(),
-            wrap: "around".into(),
+            wrap: wrap.into(),
             ..TextFrame::default()
         });
         match w {
@@ -395,12 +414,6 @@ impl Reader {
             "dfrmtxt" => (frame.h_space, frame.v_space) = (at.max(0.0), at.max(0.0)),
             "dfrmtxtx" => frame.h_space = at.max(0.0),
             "dfrmtxty" => frame.v_space = at.max(0.0),
-            "nowrap" => frame.wrap = "notBeside".into(),
-            "overlay" => frame.wrap = "none".into(),
-            "wrapdefault" => frame.wrap = "auto".into(),
-            "wraparound" => frame.wrap = "around".into(),
-            "wraptight" => frame.wrap = "tight".into(),
-            "wrapthrough" => frame.wrap = "through".into(),
             _ => return false,
         }
         true

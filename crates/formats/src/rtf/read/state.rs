@@ -136,6 +136,8 @@ pub(super) struct ParaState {
     pub(super) shade: (i32, i32, i32),
     pub(super) table: bool,
     pub(super) depth: Option<usize>,
+    /// The wrap of a frame that a frame word makes later in the paragraph (`\wrapdefault` and the others).
+    pub(super) frame_wrap: Option<&'static str>,
 }
 
 /// The state of a group.

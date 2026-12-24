@@ -80,6 +80,20 @@ fn styles_of_letters_are_kept_and_their_letters_name_them() {
 }
 
 #[test]
+fn a_wrap_word_makes_no_frame_and_a_frame_takes_the_wrap_of_its_words() {
+    // Word writes \wrapdefault on every paragraph, framed or not: such a paragraph is no frame,
+    // and its space before is kept (a frame in a table cell lost it)
+    let plain = read(&file(r"\pard\wrapdefault\sb100 Plain\par\pard\overlay\sb100 Also\par"));
+    let [a, b] = paras(&plain)[..] else { panic!("{:?}", plain.body) };
+    assert_eq!((a.props.frame.is_none(), b.props.frame.is_none()), (true, true));
+    assert_eq!((a.props.space_before, b.props.space_before), (Some(5.0), Some(5.0)));
+    // a frame gets the wrap whichever of its words comes first
+    let framed = read(&file(r"\pard\wrapdefault\absw1000\dfrmtxt100 Before\par\pard\absw1000\overlay Overlaid\par\pard\absw1000 Plain frame\par"));
+    let wraps: Vec<Option<&str>> = paras(&framed).iter().map(|p| p.props.frame.as_ref().map(|f| f.wrap.as_str())).collect();
+    assert_eq!(wraps, [Some("auto"), Some("none"), Some("around")]);
+}
+
+#[test]
 fn what_the_words_do_not_say_is_the_default_and_in_files_of_libreoffice_as_in_the_style() {
     let body = r"\pard\plain\s1 Said nothing\par\pard\plain\s1\sb240\sa120\f1\fs32\b Said all\par";
     let word = read(&file(body));
