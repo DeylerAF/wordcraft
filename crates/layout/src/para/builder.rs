@@ -274,7 +274,8 @@ impl<'a> Builder<'a> {
     /// Style index for a resolved char in `face` (caps-scaled `size` override for small caps,
     /// `twin_height` when a fallback char keeps a Times New Roman twin's line height).
     pub(super) fn style(&mut self, rc: &Arc<ResolvedChar>, face_override: Option<FaceRef>, small: bool, twin_height: bool) -> u32 {
-        let r = wordcraft_fonts::word::resolve_in(self.db, lookup_family_in(self.db, self.env.doc, &rc.font), rc.bold, rc.italic);
+        let family = lookup_family_in(self.db, self.env.doc, &rc.font);
+        let r = wordcraft_fonts::word::resolve_in(self.db, family, rc.bold, rc.italic);
         let face = face_override.unwrap_or(r.face);
         let twin_height = twin_height && face_override.is_some() && is_times_twin(&r.face.family) && !face.is_east_asian();
         // The display list reads every run's format (link target, strike kind, underline colour,
@@ -318,10 +319,13 @@ impl<'a> Builder<'a> {
                 (a * k, d * k)
             }
             // A font of Windows or Office drawn in another keeps the height of its own lines.
-            None => match wordcraft_fonts::word::missing_line(&rc.font, &r).filter(|_| face.id() == r.face.id()) {
-                Some((a, d)) => (a * face.upem, d * face.upem),
-                None => wordcraft_fonts::word::line_metrics(&face),
-            },
+            None => {
+                let missing = wordcraft_fonts::word::Resolved { substituted: r.substituted || !family.eq_ignore_ascii_case(&rc.font), ..r };
+                match wordcraft_fonts::word::missing_line(&rc.font, &missing).filter(|_| face.id() == r.face.id()) {
+                    Some((a, d)) => (a * face.upem, d * face.upem),
+                    None => wordcraft_fonts::word::line_metrics(&face),
+                }
+            }
         };
         // A small-caps piece is drawn at 80% but measured for the line at the full size: a Small
         // Caps line is as tall as without Small Caps, as in Word (#7063).
@@ -603,9 +607,19 @@ impl<'a> Builder<'a> {
             // The shaper kerns by default; Word kerns only when Kerning for fonts covers the size.
             // Without `w14:ligatures` the shaper's default (standard and contextual) stays.
             let [kern_off] = no_kern;
+            // A font of Windows or Office drawn in another keeps the widths of its letters, so a
+            // line ends where Word ends it, whichever face draws a letter. That face's ligatures
+            // aren't the font's own.
+            let in_ea_font = key.face.zip(primary_ea).is_some_and(|(face, ea)| face == ea);
+            let widths = if key.complex || in_ea_font {
+                None
+            } else {
+                let missing = wordcraft_fonts::word::Resolved { substituted: requested_missing, ..resolved };
+                wordcraft_fonts::word::missing_widths(&rc.font, rc.bold, rc.italic, &missing)
+            };
             // Khmer shaping builds its syllables (pre-base vowels, stacked signs) in `liga` and
             // `clig`, so a run's ligature setting never reaches Khmer text: Word ignores it there.
-            let ligatures = rc.ligatures.filter(|_| !shape_text.chars().any(is_khmer));
+            let ligatures = widths.map(|_| Default::default()).or(rc.ligatures).filter(|_| !shape_text.chars().any(is_khmer));
             let all = match ligatures {
                 Some(l) => {
                     let [a, b, c, d] = ligature_features(l);
@@ -637,7 +651,6 @@ impl<'a> Builder<'a> {
                 // caret, selection and line breaking never stop inside the character.
                 bounds.retain(|b| map_starts.binary_search(b).is_ok());
             }
-            let in_ea_font = key.face.zip(primary_ea).is_some_and(|(face, ea)| face == ea);
             let seg_c0 = self.clusters.len();
             let kerned_ltr = matches!(dir, Dir::Para) && rc.kerned() && !key.rtl && kind_override.is_none_or(|k| k == ClKind::Text);
             let mut unscaled = None;
@@ -657,6 +670,17 @@ impl<'a> Builder<'a> {
                 }
                 let g1 = self.glyphs.len() as u32;
                 let s = shape_text.get(gs..ge).unwrap_or("");
+                if let Some(width) = widths.and_then(|w| width_of_cluster(w, s.chars().map(&map))) {
+                    // The glyph stands in the middle of the room its letter has; what kerning
+                    // added stays.
+                    let gm = unscaled.get_or_insert_with(|| st.face.unscaled_metrics());
+                    let drawn: f32 = shaped.get(gi0..gi).unwrap_or_default().iter().map(|g| gm.advance(g.gid) as f32).sum();
+                    let more = (width * st.size - drawn * k) * hscale;
+                    for g in self.glyphs.get_mut(g0 as usize..g1 as usize).unwrap_or_default() {
+                        g.dx += more / 2.0;
+                    }
+                    adv += more;
+                }
                 let ch = s.chars().next().unwrap_or(' ');
                 let kind = kind_override.unwrap_or(if ch == ' ' || ch == '\u{3000}' {
                     ClKind::Space
@@ -932,6 +956,16 @@ fn pair_with_next(g: &wordcraft_fonts::ShapedGlyph, plain_advance: f64) -> f32 {
     let added = g.x_advance as f32 - plain_advance as f32;
     let before = if added != 0.0 { g.x_offset as f32 } else { 0.0 };
     added - before
+}
+
+/// How wide a cluster is (em) in a font whose `widths` are known: as its letters together, without
+/// the marks that stand on them. `None` when it has a letter whose width isn't known.
+fn width_of_cluster(widths: wordcraft_fonts::word::Widths, chars: impl Iterator<Item = char>) -> Option<f32> {
+    let mut width = None;
+    for c in chars.filter(|c| !is_mark(*c)) {
+        width = Some(width.unwrap_or(0.0) + widths.of(c)?);
+    }
+    width
 }
 
 /// Metric twins of Times New Roman (not Times New Roman itself: when the real font is installed

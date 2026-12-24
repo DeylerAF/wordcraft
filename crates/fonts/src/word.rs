@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use skrifa::raw::TableProvider;
 
+pub use crate::office_widths::Widths;
 use crate::{FaceRef, FontDb};
 
 /// A requested font resolved to a face.
@@ -67,6 +68,15 @@ const KNOWN_SERIFS: &[&str] = &[
     "century",
     "century schoolbook",
     "bookman old style",
+    "bell mt",
+    "bodoni mt",
+    "calisto mt",
+    "californian fb",
+    "goudy old style",
+    "high tower text",
+    "lucida bright",
+    "perpetua",
+    "rockwell",
     "sitka text",
     "sitka",
     "aptos serif",
@@ -315,24 +325,56 @@ pub fn symbol_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
     (resolved.substituted || one_em(line_metrics(&resolved.face), resolved.face.upem)).then_some(m)
 }
 
-/// Ascent and descent (em) of the fonts of Windows and Office that aren't open fonts, as their own
-/// files say them (2048 units to the em). Where one isn't installed its text is drawn in another
-/// font ([`substitutes_by_name`]), whose lines are as tall as that one's: with these they keep the
+/// Ascent and descent (2048 units to the em) of the fonts of Windows and Office that aren't open
+/// fonts: the room Word gives a line above and below its baseline, as their files say it or as
+/// Word for the web draws it. Where one isn't installed its text is drawn in another font
+/// ([`substitutes_by_name`]), whose lines are as tall as that one's: with these they keep the
 /// height they have in Word, and a page the number of its lines.
 const OFFICE_LINES: &[(&str, f64, f64)] = &[
     ("verdana", 2059.0, 430.0),
     ("tahoma", 2049.0, 423.0),
     ("segoe ui", 2210.0, 514.0),
+    ("segoe ui light", 2210.0, 514.0),
+    ("segoe ui semilight", 2210.0, 514.0),
+    ("segoe ui semibold", 2210.0, 514.0),
     ("trebuchet ms", 1923.0, 455.0),
     ("georgia", 1878.0, 449.0),
     ("garamond", 1765.0, 539.0),
     ("century gothic", 2059.0, 451.0),
-    ("arial narrow", 1916.0, 434.0),
+    ("arial narrow", 1885.0, 434.0),
     ("arial black", 2254.0, 634.0),
     ("impact", 2066.0, 432.0),
     ("comic sans ms", 2257.0, 597.0),
     ("lucida sans unicode", 2246.0, 901.0),
+    ("aptos", 1923.0, 577.0),
+    ("aptos display", 1923.0, 577.0),
+    ("aptos narrow", 1923.0, 577.0),
+    ("aptos semibold", 1923.0, 577.0),
+    ("aptos serif", 1923.0, 577.0),
+    ("candara", 1950.0, 550.0),
+    ("constantia", 1950.0, 550.0),
+    ("corbel", 1950.0, 550.0),
+    ("franklin gothic book", 1877.0, 442.0),
+    ("franklin gothic medium", 1877.0, 442.0),
+    ("gill sans mt", 1888.0, 488.0),
+    ("tw cen mt", 1758.0, 468.0),
+    ("rockwell", 1942.0, 467.0),
+    ("palatino linotype", 2154.0, 606.0),
+    ("book antiqua", 1970.0, 575.0),
+    ("bookman old style", 1922.0, 484.0),
+    ("century", 2012.0, 446.0),
+    ("century schoolbook", 2015.0, 447.0),
+    ("perpetua", 1693.0, 652.0),
+    ("baskerville old face", 1800.0, 535.0),
+    ("bodoni mt", 1877.0, 576.0),
+    ("cambria math", 1946.0, 455.0),
 ];
+
+/// The name of the font a run asks for: the first of a list, without the charset an old name ends
+/// in.
+fn asked_for(family: &str) -> Option<&str> {
+    family.split(';').map(str::trim).find(|f| !f.is_empty()).map(charset_base_family)
+}
 
 /// The (ascent, descent) in em of a line in a font of [`OFFICE_LINES`] that is drawn in another
 /// one because it isn't installed.
@@ -340,8 +382,17 @@ pub fn missing_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
     if !resolved.substituted {
         return None;
     }
-    let name = family.split(';').map(str::trim).find(|f| !f.is_empty()).map(charset_base_family)?;
+    let name = asked_for(family)?;
     OFFICE_LINES.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)).map(|(_, ascent, descent)| (ascent / 2048.0, descent / 2048.0))
+}
+
+/// How wide the letters are in a font of Windows or Office that is drawn in another one because it
+/// isn't installed, when they are known and the other font wasn't made to have the same widths.
+pub fn missing_widths(family: &str, bold: bool, italic: bool, resolved: &Resolved) -> Option<Widths> {
+    if !resolved.substituted || metric_compatible(family, &resolved.face.family) {
+        return None;
+    }
+    crate::office_widths::find(asked_for(family)?, bold, italic)
 }
 
 /// Is a line's (ascent, descent) one `upem` em tall?
@@ -1179,9 +1230,15 @@ mod tests {
 
     #[test]
     fn a_missing_office_font_keeps_the_height_of_its_lines() {
-        for (family, line) in
-            [("Verdana", 1.215), ("Tahoma", 1.207), ("Segoe UI", 1.330), ("Georgia", 1.136), ("Century Gothic", 1.226), ("verdana CE", 1.215)]
-        {
+        for (family, line) in [
+            ("Verdana", 1.215),
+            ("Tahoma", 1.207),
+            ("Segoe UI", 1.330),
+            ("Georgia", 1.136),
+            ("Century Gothic", 1.226),
+            ("verdana CE", 1.215),
+            ("Aptos; Calibri", 1.221),
+        ] {
             let mut r = resolve(family, false, false);
             r.substituted = true;
             let (ascent, descent) = missing_line(family, &r).unwrap();
@@ -1192,6 +1249,24 @@ mod tests {
         let mut r = resolve("Calibri", false, false);
         r.substituted = true;
         assert_eq!(missing_line("Calibri", &r), None);
+    }
+
+    #[test]
+    fn a_missing_office_font_keeps_the_widths_of_its_letters() {
+        let mut r = resolve("Inter", false, false);
+        assert!(missing_widths("Aptos", false, false, &r).is_none(), "the font asked for is there");
+        r.substituted = true;
+        for family in ["Aptos", "aptos", "Aptos; Calibri", "Georgia CE"] {
+            assert!(missing_widths(family, false, false, &r).is_some(), "{family}");
+        }
+        // The fonts drawn in one made to be as wide, and those nobody knows, keep the widths of the one that draws them.
+        assert!(missing_widths("Arial", false, false, &r).is_none() && missing_widths("No Such Brand Font", false, false, &r).is_none());
+        let db = FontDb::global();
+        if db.has_family("URW Gothic") {
+            r.face = resolve("URW Gothic", false, false).face;
+            assert!(missing_widths("Century Gothic", false, false, &r).is_none());
+            assert!(missing_widths("Aptos", false, false, &r).is_some());
+        }
     }
 
     /// #2702 review: an alternate counts as drawable only when one of its own substitutes is

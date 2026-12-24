@@ -11,6 +11,7 @@ pub mod color;
 pub mod download;
 mod fontdb;
 pub mod math;
+mod office_widths;
 mod script;
 mod ui_fallback;
 pub mod word;
