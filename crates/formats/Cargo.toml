@@ -19,7 +19,6 @@ test-support = ["craft-xls/test-support"]
 wordcraft-doc = { workspace = true }
 wordcraft-docx = { workspace = true }
 craft-wordmodel = { workspace = true }
-craft-rtf = { workspace = true }
 craft-flow = { workspace = true }
 craft-odf = { workspace = true }
 craft-xml = { workspace = true }
@@ -35,6 +34,8 @@ craft-xlsx = { workspace = true }
 craft-zip = { workspace = true }
 wordcraft-geom = { workspace = true, features = ["image"] }
 craft-metafile = { workspace = true }
+craft-codepage = { workspace = true }
+image = { workspace = true }
 encoding_rs = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }

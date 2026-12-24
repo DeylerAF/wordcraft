@@ -2248,19 +2248,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "craft-rtf"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=c09cc994ba803972cbf7ae7f0c911035a6f43ce4#c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
-dependencies = [
- "craft-codepage",
- "craft-flow",
- "craft-metafile",
- "craft-wordmodel",
- "encoding_rs",
- "image",
-]
-
-[[package]]
 name = "craft-settings"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c09cc994ba803972cbf7ae7f0c911035a6f43ce4#c09cc994ba803972cbf7ae7f0c911035a6f43ce4"
@@ -9087,6 +9074,7 @@ version = "0.22.0"
 dependencies = [
  "chardetng",
  "chrono",
+ "craft-codepage",
  "craft-flow",
  "craft-html",
  "craft-image-codecs",
@@ -9097,7 +9085,6 @@ dependencies = [
  "craft-mime",
  "craft-odf",
  "craft-ods",
- "craft-rtf",
  "craft-sheet",
  "craft-wordmodel",
  "craft-xls",
@@ -9105,6 +9092,7 @@ dependencies = [
  "craft-xml",
  "craft-zip",
  "encoding_rs",
+ "image",
  "log",
  "proptest",
  "wordcraft-doc",

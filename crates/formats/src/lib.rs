@@ -54,6 +54,15 @@ fn take_shared_error() -> Option<String> {
     })
 }
 
+/// Fails where a test has asked a conversion to: a format that is read and written without the shared model says so itself.
+pub(crate) fn conversion_can_be_done() -> Result<(), String> {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(err) = take_shared_error() {
+        return Err(err);
+    }
+    Ok(())
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn with_shared_error_state<T>(state: Option<(usize, bool, &'static str)>, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<(usize, bool, &'static str)>);
@@ -86,10 +95,7 @@ pub fn with_shared_conversion_error_after<T>(skip: usize, msg: &'static str, f: 
 /// A conversion that fails is an error, never an empty document or an empty file: the caller
 /// says so instead of writing a file with nothing in it.
 pub(crate) fn to_shared(doc: &Document) -> Result<craft_wordmodel::Document, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(err) = take_shared_error() {
-        return Err(err);
-    }
+    conversion_can_be_done()?;
     let mut shared = wordcraft_docx::to_shared_model(doc).map_err(|e| e.to_string())?;
     // A document that names no default font resolves to UNNAMED_FONT (Times New Roman) in
     // WordCraft (#10367); fill it before the shared writers fall back to craft_wordmodel's
@@ -103,10 +109,7 @@ pub(crate) fn to_shared(doc: &Document) -> Result<craft_wordmodel::Document, Str
 /// The shared model as the app's document model. A conversion that fails is an error, never
 /// an empty document.
 pub(crate) fn from_shared(shared: craft_wordmodel::Document) -> Result<Document, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(err) = take_shared_error() {
-        return Err(err);
-    }
+    conversion_can_be_done()?;
     wordcraft_docx::from_shared_model(shared).map_err(|e| e.to_string())
 }
 

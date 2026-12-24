@@ -92,31 +92,31 @@ pub fn save(ext: &str, doc: &Document, opts: &crate::io::ExportOptions) -> Optio
         "png" => Some(render_png(doc, 0, 2.0, opts)),
         "pdf" => Some(export_pdf(doc, opts, |_| {})),
         "htm" | "html" | "xhtml" | "rtf" => {
-            let with_pictures = with_chart_pictures(doc);
+            let with_pictures = with_pictures_of_graphics(doc);
             wordcraft_formats::export_with(ext, &with_pictures, &wordcraft_formats::ExportOptions { comments: opts.markup && opts.comments })
         }
         other => wordcraft_formats::export_with(other, doc, &wordcraft_formats::ExportOptions { comments: opts.markup && opts.comments }),
     }
 }
 
-/// Export an appearance of charts to formats that write images but cannot write editable charts.
-fn with_chart_pictures(doc: &Document) -> Document {
-    use wordcraft_doc::graphic::GraphicKind;
+/// Export an appearance of charts, diagrams and ink to formats that write images but cannot write
+/// those.
+fn with_pictures_of_graphics(doc: &Document) -> Document {
     use wordcraft_doc::para::InlineObject;
 
     let mut output = doc.clone();
     let mut media = Document::new();
     media.media = std::mem::take(&mut output.media);
-    let visible_chart = |o: &InlineObject| {
+    let visible = |o: &InlineObject| {
         matches!(o, InlineObject::Graphic { graphic, w, h, float, .. }
-            if graphic.kind == GraphicKind::Chart && !graphic.items.is_empty() && !float.hidden
+            if !graphic.items.is_empty() && !float.hidden
                 && w.is_finite() && h.is_finite() && *w > 0.0 && *h > 0.0)
     };
-    output.objects_mut(&visible_chart, &mut |obj| {
+    output.objects_mut(&visible, &mut |obj| {
         let InlineObject::Graphic { w, h, alt, float, graphic } = obj else { return };
         let area = wordcraft_geom::Rect::new(0.0, 0.0, *w, *h);
         let items = wordcraft_layout::display::graphic_draws(doc, graphic, area, 1.0);
-        // Keep high-resolution appearances for common chart sizes and cap large rasters.
+        // Keep high-resolution appearances for common sizes and cap large rasters.
         let scale = 2.0_f32.min(1024.0 / w.max(*h));
         let png = wordcraft_render::render_items(doc, &items, area, scale, &Default::default()).to_png();
         if !png.is_empty() {

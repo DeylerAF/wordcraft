@@ -197,7 +197,7 @@ fn paste_special(s: &mut Session, v: &Value) -> CmdResult {
             let text = p::str(v, "html").and(p::str(v, "text"));
             adopt(s, import_html(&src, text).map_err(|e| CmdError::Failed(format!("bad HTML: {e}")))?)
         }
-        _ => adopt(s, wordcraft_formats::rtf::import(src.as_bytes()).map_err(|e| CmdError::Failed(format!("bad RTF: {e}")))?),
+        _ => adopt(s, wordcraft_formats::rtf::import_to_insert(src.as_bytes()).map_err(|e| CmdError::Failed(format!("bad RTF: {e}")))?),
     };
     insert_spaced(s, frag)?;
     let mut r = sel_result(s)?;
@@ -324,7 +324,7 @@ fn rich_document(v: &Value) -> Option<Document> {
         Some(d) => d,
         None => {
             let rtf = fits("rtf").filter(|t| looks_like_rtf(t))?;
-            wordcraft_formats::rtf::import(rtf.as_bytes()).ok().filter(has_content)?
+            wordcraft_formats::rtf::import_to_insert(rtf.as_bytes()).ok().filter(has_content)?
         }
     };
     Some(doc)
