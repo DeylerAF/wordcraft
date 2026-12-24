@@ -25,7 +25,7 @@
 //! was read while the model still holds the value it was read with; a flag the program changed is
 //! written as the model says it now is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use craft_zip::Archive;
 use serde::{Deserialize, Serialize};
@@ -399,10 +399,20 @@ fn canonical_id(name: &str) -> Option<String> {
     (1..=9).contains(&level).then(|| format!("TOC{level}"))
 }
 
+/// The styles of `doc` by id, the first of each id (the one a lookup by id finds).
+fn styles_by_id(doc: &Document) -> HashMap<&str, &wordcraft_doc::Style> {
+    let mut map = HashMap::with_capacity(doc.styles.styles.len());
+    for style in &doc.styles.styles {
+        map.entry(style.id.as_str()).or_insert(style);
+    }
+    map
+}
+
 /// The flags of every style of `text` (the styles part), by the id the model gives it, with the
 /// values `doc` holds.
 fn style_flags(text: &str, doc: &Document) -> BTreeMap<String, StyleFlags> {
     let mut out = BTreeMap::new();
+    let by_id = styles_by_id(doc);
     let mut depth = 0usize;
     // The file's id, its depth, whether it is a paragraph style, and its name, of the style being read.
     let mut style: Option<(String, usize, bool)> = None;
@@ -456,12 +466,9 @@ fn style_flags(text: &str, doc: &Document) -> BTreeMap<String, StyleFlags> {
                 let closes_style = matches!(&style, Some((_, at, _)) if *at == depth) && tag.name == "style";
                 if closes_style && let Some((id, _, paragraph)) = style.take() {
                     let fits = slots.iter().all(|s| s.len() <= MAX_FLAG_BYTES);
-                    let model_id = if doc.styles.styles.iter().any(|s| s.id == id) {
-                        Some(id)
-                    } else {
-                        name.as_deref().filter(|_| paragraph).and_then(canonical_id)
-                    };
-                    if let Some(model) = model_id.and_then(|m| doc.styles.styles.iter().find(|s| s.id == m).map(|s| (m, s))) {
+                    let model_id =
+                        if by_id.contains_key(id.as_str()) { Some(id) } else { name.as_deref().filter(|_| paragraph).and_then(canonical_id) };
+                    if let Some(model) = model_id.and_then(|m| by_id.get(m.as_str()).map(|s| (m, *s))) {
                         let (id, model) = model;
                         if fits && out.len() < MAX_STYLES && !out.contains_key(&id) {
                             out.insert(
@@ -554,9 +561,10 @@ fn styled_spans(text: &str) -> Vec<StyledSpan> {
 /// writer wrote.
 fn patch_styles(text: &str, keeps: &StyleKeeps, doc: &Document) -> Option<String> {
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let by_id = styles_by_id(doc);
     for span in styled_spans(text) {
         let Some(kept) = keeps.styles.get(&span.id) else { continue };
-        let Some(model) = doc.styles.styles.iter().find(|s| s.id == span.id) else { continue };
+        let Some(model) = by_id.get(span.id.as_str()) else { continue };
         let same = unchanged(model, kept);
         let mut written: [String; SLOTS] = Default::default();
         for (slot, start, end) in &span.flags {
