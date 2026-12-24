@@ -20,8 +20,8 @@ const TENS: f64 = 10_000.0;
 const EMU: f64 = 12_700.0;
 
 /// As much of a package as the shared reader takes.
-const LIMITS: Limits = Limits { max_entries: 20_000, max_total_bytes: 1024 * 1024 * 1024 };
-const MAX_PART: u64 = 256 * 1024 * 1024;
+pub(crate) const LIMITS: Limits = Limits { max_entries: 20_000, max_total_bytes: 1024 * 1024 * 1024 };
+pub(crate) const MAX_PART: u64 = 256 * 1024 * 1024;
 
 /// The points that stand for `preset`: its place in the catalogue and how many values it has, the
 /// mark, and each value.
@@ -256,7 +256,7 @@ fn factors(name: &str) -> &'static [(&'static str, i64)] {
 }
 
 /// A text being changed in places, from its start on.
-struct Edit<'a> {
+pub(crate) struct Edit<'a> {
     text: &'a str,
     /// How much of `text` is in `out` already.
     done: usize,
@@ -264,17 +264,17 @@ struct Edit<'a> {
 }
 
 impl<'a> Edit<'a> {
-    fn new(text: &'a str) -> Self {
+    pub(crate) fn new(text: &'a str) -> Self {
         Edit { text, done: 0, out: String::new() }
     }
 
-    fn replace(&mut self, start: usize, end: usize, new: &str) {
+    pub(crate) fn replace(&mut self, start: usize, end: usize, new: &str) {
         self.out.push_str(self.text.get(self.done..start).unwrap_or(""));
         self.out.push_str(new);
         self.done = end;
     }
 
-    fn finish(mut self) -> Option<String> {
+    pub(crate) fn finish(mut self) -> Option<String> {
         if self.done == 0 {
             return None;
         }
@@ -284,45 +284,48 @@ impl<'a> Edit<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     Open,
     Close,
     Empty,
 }
 
 /// A tag of some markup and where it is in it.
-struct Tag<'a> {
-    prefix: &'a str,
+pub(crate) struct Tag<'a> {
+    pub(crate) prefix: &'a str,
     /// Its name without the prefix.
-    name: &'a str,
+    pub(crate) name: &'a str,
     /// What is between the name and the end.
     rest: &'a str,
-    kind: Kind,
-    start: usize,
-    end: usize,
+    pub(crate) kind: Kind,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 impl<'a> Tag<'a> {
     /// The value of attribute `name`, as written.
-    fn attr(&self, name: &str) -> Option<&'a str> {
+    pub(crate) fn attr(&self, name: &str) -> Option<&'a str> {
+        self.attrs().find(|(key, _)| *key == name).map(|(_, value)| value)
+    }
+
+    /// Its attributes, with their prefixes, and their values, as written.
+    pub(crate) fn attrs(&self) -> impl Iterator<Item = (&'a str, &'a str)> + use<'a> {
         let mut rest = self.rest;
-        loop {
+        std::iter::from_fn(move || {
             let (key, after) = rest.split_once('=')?;
             let after = after.trim_start();
             let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
             let (value, next) = after.get(1..)?.split_once(quote)?;
-            if key.trim() == name {
-                return Some(value);
-            }
             rest = next;
-        }
+            Some((key.trim(), value))
+        })
     }
 }
 
 /// The tags of some markup, in order; comments, instructions and character data are skipped.
-struct Tags<'a> {
-    text: &'a str,
-    at: usize,
+pub(crate) struct Tags<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) at: usize,
 }
 
 impl<'a> Iterator for Tags<'a> {

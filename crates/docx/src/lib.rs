@@ -7,6 +7,7 @@
 mod fit;
 mod model_bridge;
 mod presets;
+mod vectors;
 
 pub use craft_docx::{
     DEFAULT_SPIN_COUNT, DocxError, EmbeddedFont, Flavor, MAX_PASSWORD_CHARS, MAX_SOURCES, MAX_XML_FILE, PASSWORD_REQUIRED, PasswordCheck,
@@ -77,7 +78,9 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
     };
 
     let shared = craft_docx::read_with(marked.as_deref().unwrap_or(bytes), &shared_opts)?;
-    from_shared_model(shared)
+    let mut doc = from_shared_model(shared)?;
+    doc.media.extend(vectors::read(bytes));
+    Ok(doc)
 }
 
 /// Read a Word XML file (`.xml`).
@@ -90,20 +93,26 @@ pub fn read_xml(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocxError> {
 /// Write a document as `.docx`.
 pub fn write(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
     let shared = model_bridge::to_shared_with_presets(doc)?;
-    craft_docx::write(&shared).map(presets::restore_package)
+    craft_docx::write(&shared).map(|bytes| finished(bytes, doc))
 }
 
 /// Write a document with a specific package flavor.
 pub fn write_as(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
     let shared = model_bridge::to_shared_with_presets(doc)?;
-    craft_docx::write_as(&shared, flavor).map(presets::restore_package)
+    craft_docx::write_as(&shared, flavor).map(|bytes| finished(bytes, doc))
 }
 
 /// Write a Word package with the already-confirmed loss of radio interactivity.
 pub fn write_as_flattening_radios(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
     let shared = model_bridge::to_shared_with_presets(doc)?;
     let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
-    craft_docx::write_as_with_options(&shared, flavor, options).map(presets::restore_package)
+    craft_docx::write_as_with_options(&shared, flavor, options).map(|bytes| finished(bytes, doc))
+}
+
+/// A package the shared writer wrote of `doc` with what that writer doesn't know: the names of its
+/// preset shapes and the vector sources of its pictures.
+fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document) -> Vec<u8> {
+    vectors::write(presets::restore_package(bytes), &doc.media)
 }
 
 /// Write a document as a Flat OPC XML file.
