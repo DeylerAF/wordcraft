@@ -94,6 +94,15 @@ fn a_wrap_word_makes_no_frame_and_a_frame_takes_the_wrap_of_its_words() {
 }
 
 #[test]
+fn a_frame_word_the_reader_does_not_use_makes_no_frame() {
+    // \absnoovrlp and \posrelh start like frame words but the reader does not use them: the
+    // paragraphs they are in must stay unframed, and only the \absw paragraph is a frame
+    let doc = read(&file(r"\pard\sb100 Plain\par\pard\absnoovrlp Overlap word\par\pard\posrelh Relative\par\pard\absw1000 Frame\par"));
+    let frames: Vec<bool> = paras(&doc).iter().map(|p| p.props.frame.is_some()).collect();
+    assert_eq!(frames, [false, false, false, true]);
+}
+
+#[test]
 fn what_the_words_do_not_say_is_the_default_and_in_files_of_libreoffice_as_in_the_style() {
     let body = r"\pard\plain\s1 Said nothing\par\pard\plain\s1\sb240\sa120\f1\fs32\b Said all\par";
     let word = read(&file(body));

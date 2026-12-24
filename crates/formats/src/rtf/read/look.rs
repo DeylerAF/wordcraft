@@ -347,11 +347,14 @@ impl Reader {
 
     /// The frame around a paragraph, and the large letter that is in one.
     fn frame_word(&mut self, w: &str, n: i32) -> bool {
+        // the words the match below sets a frame with; a word that starts like one of them but is
+        // not in the list (\absnoovrlp, \posrelh) must not make a frame, so the list comes first.
+        // Keep it in step with the match.
+        const FRAME_WORDS: &[&str] = &[
+            "absw", "absh", "abslock", "phmrg", "phpg", "phcol", "pvmrg", "pvpg", "pvpara", "posx", "posnegx", "posy", "posnegy", "posxl", "posxc",
+            "posxr", "posxi", "posxo", "posyt", "posyc", "posyb", "posyil", "posyin", "posyout", "dfrmtxt", "dfrmtxtx", "dfrmtxty",
+        ];
         let at = points(n);
-        let known = ["abs", "pos", "ph", "pv", "dfrmtxt", "wrap", "nowrap", "overlay", "dropcap"].iter().any(|start| w.starts_with(start));
-        if !known {
-            return false;
-        }
         match w {
             "dropcapli" => {
                 self.par().drop_cap = u8::try_from(n).ok().filter(|n| (1..=10).contains(n));
@@ -380,6 +383,9 @@ impl Reader {
                 frame.wrap = wrap.into();
             }
             return true;
+        }
+        if !FRAME_WORDS.contains(&w) {
+            return false;
         }
         let wrap = self.st.par.frame_wrap.unwrap_or("around");
         let frame = self.par().frame.get_or_insert_with(|| TextFrame {
