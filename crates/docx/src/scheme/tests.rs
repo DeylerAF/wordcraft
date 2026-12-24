@@ -36,6 +36,11 @@ const STYLES: &str = concat!(
 );
 
 fn package() -> Vec<u8> {
+    package_with(THEME)
+}
+
+/// The package of [`package`] with `theme` as its theme part.
+fn package_with(theme: &str) -> Vec<u8> {
     let mut w = Writer::new();
     let mut add = |name: &str, text: &str| w.add(name, text.as_bytes(), Compression::Deflated).unwrap();
     add(
@@ -52,7 +57,7 @@ fn package() -> Vec<u8> {
     );
     add("word/document.xml", &format!("<w:document {NS}><w:body><w:p><w:r><w:t>Text</w:t></w:r></w:p></w:body></w:document>"));
     add("word/styles.xml", STYLES);
-    add("word/theme/theme1.xml", THEME);
+    add("word/theme/theme1.xml", theme);
     w.finish().unwrap()
 }
 
@@ -128,4 +133,31 @@ fn flat_package_keeps_the_same() {
     assert!(flat.contains("gradFill"));
     assert!(flat.contains("unhideWhenUsed/>"));
     assert!(!flat.contains("blipFill"));
+}
+
+#[test]
+fn a_greater_than_sign_in_the_scheme_name_keeps_the_scheme_whole() {
+    // `>` is legal unescaped inside an attribute value: the declarations go after the value.
+    let theme = THEME.replace(r#"<a:fmtScheme name="Crafted">"#, r#"<a:fmtScheme name="Cr > afted">"#);
+    let doc = crate::read(&package_with(&theme)).unwrap();
+    let written = crate::write(&doc).unwrap();
+    let text = part(&written, "word/theme/theme1.xml");
+    assert!(text.contains(r#"<a:fmtScheme name="Cr > afted" xmlns:r="#), "{text}");
+    assert!(text.contains("gradFill"), "the scheme is kept: {text}");
+}
+
+#[test]
+fn a_default_namespace_theme_keeps_its_scheme_in_drawingml() {
+    // The same theme with DrawingML as the default namespace and no `a:` prefix.
+    let theme = THEME
+        .replace(
+            r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#,
+            r#"<theme xmlns="http://schemas.openxmlformats.org/drawingml/2006/main""#,
+        )
+        .replace("a:", "");
+    let doc = crate::read(&package_with(&theme)).unwrap();
+    let written = crate::write(&doc).unwrap();
+    let text = part(&written, "word/theme/theme1.xml");
+    assert!(text.contains(r#"<fmtScheme name="Crafted" xmlns="http://schemas.openxmlformats.org/drawingml/2006/main""#), "{text}");
+    assert!(text.contains("gradFill"), "the scheme is kept: {text}");
 }

@@ -17,8 +17,9 @@
 //!   colours change.
 //! - A picture fill of it refers to a relationship of the theme, which is not kept, so it is saved
 //!   as a colour fill of the shape's colour in the same place: the indices of the styles stay right.
-//! - A scheme too long to keep (a hostile file), or whose `a:` prefix is not DrawingML, or that still
-//!   refers to a relationship, is not kept.
+//! - A scheme too long to keep (a hostile file), or whose `a:` prefix or default namespace is not
+//!   DrawingML, or that still refers to a relationship, is not kept. A kept scheme whose root has
+//!   DrawingML as its default namespace gets that declaration too, since its names are unprefixed.
 //!
 //! Rules of the kept style flags: a style is matched by its id. A flag group is written back as it
 //! was read while the model still holds the value it was read with; a flag the program changed is
@@ -209,12 +210,16 @@ fn element_span(text: &str, name: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// The namespace declarations of the root element of `text` (prefixed ones only).
+/// The namespace declarations of the root element of `text`: the prefixed ones, and the default
+/// one under the empty prefix.
 fn root_declarations(text: &str) -> Vec<(String, String)> {
     let mut tags = Tags { text, at: 0 };
     let Some(root) = tags.next() else { return Vec::new() };
     root.attrs()
         .filter_map(|(key, value)| {
+            if key == "xmlns" {
+                return Some((String::new(), value.to_string()));
+            }
             let prefix = key.strip_prefix("xmlns:")?;
             Some((prefix.to_string(), value.to_string()))
         })
@@ -232,23 +237,27 @@ fn refers_to_relationship(frag: &str, prefixes: &[String]) -> bool {
     tags.any(|tag| tag.attrs().any(|(key, _)| key.split_once(':').is_some_and(|(p, _)| prefixes.iter().any(|rel| rel == p))))
 }
 
-/// `raw`, a whole element, with the prefixed namespace declarations of the root `decls` added to
-/// its start tag (those it declares itself are left as they are).
+/// `raw`, a whole element, with the namespace declarations of the root `decls` added to its start
+/// tag (those it declares itself are left as they are). The empty prefix is the default namespace.
 fn with_declarations(raw: &str, decls: &[(String, String)]) -> Option<String> {
-    let open_end = raw.find('>')?;
+    // The start tag ends at the first `>` outside an attribute value, which may hold a `>`.
+    let start = Tags { text: raw, at: 0 }.next()?;
+    let open_end = start.end.checked_sub(1)?;
     let (head, tail) = raw.split_at(open_end);
     // An empty element ends its start tag with `/`, which stays last.
     let (head, slash) = match head.strip_suffix('/') {
         Some(rest) => (rest, "/"),
         None => (head, ""),
     };
+    let declared: Vec<&str> = start.attrs().map(|(key, _)| key).collect();
     let mut out = String::with_capacity(raw.len() + 256);
     out.push_str(head);
     for (prefix, uri) in decls {
-        if prefix == "a" || head.contains(&format!("xmlns:{prefix}=")) {
+        let key = if prefix.is_empty() { "xmlns".to_string() } else { format!("xmlns:{prefix}") };
+        if prefix == "a" || declared.contains(&key.as_str()) {
             continue;
         }
-        out.push_str(&format!(" xmlns:{prefix}=\"{uri}\""));
+        out.push_str(&format!(" {key}=\"{uri}\""));
     }
     out.push_str(slash);
     out.push_str(tail);
@@ -321,8 +330,9 @@ fn colour_fill(prefix: &str) -> String {
 /// The kept format scheme of the theme of `text`, or `None` when there is none to keep.
 fn theme_keep(text: &str, doc: &Document) -> Option<ThemeKeep> {
     let decls = root_declarations(text);
-    // The `a:` prefix must mean DrawingML, or the scheme's references would mean something else.
-    if decls.iter().any(|(p, uri)| p == "a" && uri != DML) {
+    // The `a:` prefix, and the default namespace the scheme's unprefixed names would take, must
+    // mean DrawingML, or the scheme's references would mean something else.
+    if decls.iter().any(|(p, uri)| (p == "a" || p.is_empty()) && uri != DML) {
         return None;
     }
     let scheme = kept_fragment(text, element_span(text, "fmtScheme")?, &decls, true)?;
