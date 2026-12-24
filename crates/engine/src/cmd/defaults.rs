@@ -115,7 +115,7 @@ pub(crate) fn commit_template(s: &mut Session, edits: Vec<TemplateEdit>) -> Resu
                 }
                 TemplateEdit::Design(doc) => {
                     crate::cmd::templates::apply_template_styles(t, &doc);
-                    nt::copy_theme(&mut t.settings, &doc.settings);
+                    nt::copy_theme(t, &doc);
                     nt::mark(t, Part::Styles);
                     nt::mark(t, Part::Theme);
                 }

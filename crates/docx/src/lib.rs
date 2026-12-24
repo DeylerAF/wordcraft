@@ -8,6 +8,7 @@ mod fit;
 mod model_bridge;
 mod presets;
 mod scheme;
+pub use scheme::copy_format_scheme;
 mod vectors;
 
 pub use craft_docx::{

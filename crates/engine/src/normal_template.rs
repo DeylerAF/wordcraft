@@ -200,7 +200,7 @@ pub fn apply_to_blank(d: &mut Document, t: &Document) {
         d.numbering = t.numbering.clone();
     }
     if parts.contains(&Part::Theme) {
-        copy_theme(&mut d.settings, &t.settings);
+        copy_theme(d, t);
     }
     if parts.contains(&Part::Page) {
         copy_page(d, t);
@@ -216,7 +216,7 @@ pub fn apply_to_import(d: &mut Document, t: &Document) {
         crate::cmd::templates::apply_template_styles(d, t);
     }
     if parts.contains(&Part::Theme) {
-        copy_theme(&mut d.settings, &t.settings);
+        copy_theme(d, t);
     }
     if parts.contains(&Part::Page) {
         copy_page(d, t);
@@ -234,12 +234,14 @@ pub(crate) fn drop_unused_lists(t: &mut Document) {
     numbering.abstracts.retain(|a| abstracts.contains(&a.id));
 }
 
-/// Theme fonts, colours and name from `from`.
-pub(crate) fn copy_theme(to: &mut wordcraft_doc::Settings, from: &wordcraft_doc::Settings) {
-    to.major_font = from.major_font.clone();
-    to.minor_font = from.minor_font.clone();
-    to.theme_colors = from.theme_colors.clone();
-    to.theme_name = from.theme_name.clone();
+/// Theme fonts, colours and name from `from`, and the format scheme the file gave it (which
+/// follows the name).
+pub(crate) fn copy_theme(to: &mut Document, from: &Document) {
+    to.settings.major_font = from.settings.major_font.clone();
+    to.settings.minor_font = from.settings.minor_font.clone();
+    to.settings.theme_colors = from.settings.theme_colors.clone();
+    to.settings.theme_name = from.settings.theme_name.clone();
+    wordcraft_docx::copy_format_scheme(to, from);
 }
 
 /// Page setup of `from`'s last section onto every section of `to` (a new document has one), and

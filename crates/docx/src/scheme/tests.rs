@@ -161,3 +161,24 @@ fn a_default_namespace_theme_keeps_its_scheme_in_drawingml() {
     assert!(text.contains(r#"<fmtScheme name="Crafted" xmlns="http://schemas.openxmlformats.org/drawingml/2006/main""#), "{text}");
     assert!(text.contains("gradFill"), "the scheme is kept: {text}");
 }
+
+#[test]
+fn a_copied_theme_takes_the_scheme_its_name_has() {
+    let src = crate::read(&package()).unwrap();
+    let mut to = Document::new();
+    to.settings.theme_name = src.settings.theme_name.clone();
+    copy_format_scheme(&mut to, &src);
+    let copied = part(&crate::write(&to).unwrap(), "word/theme/theme1.xml");
+    assert!(copied.contains("gradFill"), "the copy keeps the file's scheme: {copied}");
+
+    // A copy from a document with no kept scheme drops the one `to` had.
+    copy_format_scheme(&mut to, &Document::new());
+    let dropped = part(&crate::write(&to).unwrap(), "word/theme/theme1.xml");
+    assert!(!dropped.contains("gradFill"), "{dropped}");
+
+    // Another theme name gives the writer's scheme.
+    copy_format_scheme(&mut to, &src);
+    to.settings.theme_name = "Other".into();
+    let other = part(&crate::write(&to).unwrap(), "word/theme/theme1.xml");
+    assert!(!other.contains("gradFill"), "{other}");
+}

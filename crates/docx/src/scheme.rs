@@ -129,6 +129,15 @@ fn read_parts(theme: Option<&str>, styles: Option<&str>, doc: &mut Document) {
     }
 }
 
+/// Give `to` the kept format scheme of `from`, for a theme copied from it. The kept scheme is used
+/// only while the theme's name is the one the file gave, so the copied name decides.
+pub fn copy_format_scheme(to: &mut Document, from: &Document) {
+    to.passthrough.remove(THEME_KEY);
+    if let Some(kept) = from.passthrough.get(THEME_KEY) {
+        to.passthrough.insert(THEME_KEY.into(), std::sync::Arc::clone(kept));
+    }
+}
+
 /// The package `bytes` with the format scheme and the style flags of `doc` written back.
 pub(crate) fn restore_package(bytes: Vec<u8>, doc: &Document) -> Vec<u8> {
     if !doc.passthrough.contains_key(THEME_KEY) && !doc.passthrough.contains_key(STYLES_KEY) {
