@@ -300,7 +300,7 @@ pub(crate) fn resolved(part: &str, target: &str) -> Option<String> {
 /// A relation, and where it ends in the text that says it.
 pub(crate) struct Relation<'a> {
     prefix: &'a str,
-    id: &'a str,
+    pub(crate) id: &'a str,
     kind: &'a str,
     pub(crate) target: &'a str,
     end: usize,
