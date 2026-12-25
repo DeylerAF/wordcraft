@@ -147,21 +147,11 @@ fn with_sources(bytes: &[u8], media: &BTreeMap<String, Arc<Vec<u8>>>) -> Option<
         return None;
     }
     let types = package.text("[Content_Types].xml")?;
-    if let Some(types_with) = typed(&types) {
+    if let Some(types_with) = typed(&types, "svg", "image/svg+xml") {
         changed.insert("[Content_Types].xml".to_string(), types_with);
     }
-    let mut out = Writer::new();
-    for name in package.names.clone() {
-        let how = if package.archive.is_stored(&name) == Some(true) { Compression::Stored } else { Compression::Deflated };
-        match changed.remove(&name) {
-            Some(new) => out.add(&name, new.as_bytes(), how).ok()?,
-            None => out.add(&name, &package.bytes(&name)?, how).ok()?,
-        }
-    }
-    for (name, source) in vectors.values().filter(|(name, _)| used.contains(name)) {
-        out.add(name, source, Compression::Deflated).ok()?;
-    }
-    out.finish().ok()
+    let added = vectors.values().filter(|(name, _)| used.contains(name)).map(|(name, source)| (name.as_str(), source.as_slice()));
+    package.with(changed, added, &HashSet::new())
 }
 
 /// `text` with an extension in each `a:blip` whose picture has a source in `with`, and in `told`
@@ -200,34 +190,34 @@ fn tell<'a>(text: &str, with: &HashMap<&'a str, (String, &str)>, told: &mut Hash
     edit.finish()
 }
 
-/// The types of a package with one for its vector sources; `None` when it has it.
-fn typed(types: &str) -> Option<String> {
+/// The types of a package with the one of its parts that end in `extension`; `None` when it has it.
+pub(crate) fn typed(types: &str, extension: &str, content: &str) -> Option<String> {
     let mut first = None;
     for tag in (Tags { text: types, at: 0 }) {
         match tag.name {
             "Types" if tag.kind == Kind::Open => first = Some((tag.end, tag.prefix)),
-            "Default" if tag.attr("Extension").is_some_and(|e| e.eq_ignore_ascii_case("svg")) => return None,
+            "Default" if tag.attr("Extension").is_some_and(|e| e.eq_ignore_ascii_case(extension)) => return None,
             _ => {}
         }
     }
     let (at, prefix) = first?;
     let prefix = if prefix.is_empty() { String::new() } else { format!("{prefix}:") };
     let mut edit = Edit::new(types);
-    edit.replace(at, at, &format!(r#"<{prefix}Default Extension="svg" ContentType="image/svg+xml"/>"#));
+    edit.replace(at, at, &format!(r#"<{prefix}Default Extension="{extension}" ContentType="{content}"/>"#));
     edit.finish()
 }
 
 /// A package being read.
-struct Package<'a> {
+pub(crate) struct Package<'a> {
     archive: Archive<'a>,
     /// The names of its parts, in order.
-    names: Vec<String>,
+    pub(crate) names: Vec<String>,
     /// Where each one is; names are told apart whatever their capitals.
     at: HashMap<String, usize>,
 }
 
 impl<'a> Package<'a> {
-    fn open(bytes: &'a [u8]) -> Option<Self> {
+    pub(crate) fn open(bytes: &'a [u8]) -> Option<Self> {
         let mut archive = Archive::open(bytes, LIMITS).ok()?;
         if archive.has_duplicate_names() {
             return None;
@@ -246,28 +236,50 @@ impl<'a> Package<'a> {
     }
 
     /// The names of its parts of markup.
-    fn markup(&self) -> Vec<String> {
+    pub(crate) fn markup(&self) -> Vec<String> {
         self.names.iter().filter(|name| name.len() > 4 && name.to_ascii_lowercase().ends_with(".xml")).cloned().collect()
     }
 
-    fn bytes(&mut self, name: &str) -> Option<Vec<u8>> {
+    pub(crate) fn bytes(&mut self, name: &str) -> Option<Vec<u8>> {
         let at = *self.at.get(&name.to_ascii_lowercase())?;
         self.archive.read_virtual_index(at, MAX_PART).ok()?
     }
 
-    fn text(&mut self, name: &str) -> Option<String> {
+    pub(crate) fn text(&mut self, name: &str) -> Option<String> {
         String::from_utf8(self.bytes(name)?).ok()
+    }
+
+    /// The package with the texts of `changed` in place of the parts of those names, without those of
+    /// `left_out`, and with the parts `added` behind the others.
+    pub(crate) fn with<'b>(
+        &mut self,
+        mut changed: HashMap<String, String>,
+        added: impl Iterator<Item = (&'b str, &'b [u8])>,
+        left_out: &HashSet<String>,
+    ) -> Option<Vec<u8>> {
+        let mut out = Writer::new();
+        for name in self.names.clone().into_iter().filter(|name| !left_out.contains(name)) {
+            let how = if self.archive.is_stored(&name) == Some(true) { Compression::Stored } else { Compression::Deflated };
+            match changed.remove(&name) {
+                Some(new) => out.add(&name, new.as_bytes(), how).ok()?,
+                None => out.add(&name, &self.bytes(&name)?, how).ok()?,
+            }
+        }
+        for (name, bytes) in added {
+            out.add(name, bytes, Compression::Deflated).ok()?;
+        }
+        out.finish().ok()
     }
 }
 
 /// The part that has the relations of `part`.
-fn rels_of(part: &str) -> Option<String> {
+pub(crate) fn rels_of(part: &str) -> Option<String> {
     let (folder, name) = part.rsplit_once('/').unwrap_or(("", part));
     (!folder.ends_with("_rels")).then(|| if folder.is_empty() { format!("_rels/{name}.rels") } else { format!("{folder}/_rels/{name}.rels") })
 }
 
 /// The part that `target`, said by a relation of `part`, is; `None` when it is out of the package.
-fn resolved(part: &str, target: &str) -> Option<String> {
+pub(crate) fn resolved(part: &str, target: &str) -> Option<String> {
     if target.contains(':') {
         return None;
     }
@@ -286,16 +298,16 @@ fn resolved(part: &str, target: &str) -> Option<String> {
 }
 
 /// A relation, and where it ends in the text that says it.
-struct Relation<'a> {
+pub(crate) struct Relation<'a> {
     prefix: &'a str,
     id: &'a str,
     kind: &'a str,
-    target: &'a str,
+    pub(crate) target: &'a str,
     end: usize,
 }
 
 /// The relations in `text` to parts of the package.
-fn relations(text: &str) -> impl Iterator<Item = Relation<'_>> {
+pub(crate) fn relations(text: &str) -> impl Iterator<Item = Relation<'_>> {
     (Tags { text, at: 0 })
         .filter(|tag| tag.name == "Relationship" && tag.kind == Kind::Empty && tag.attr("TargetMode") != Some("External"))
         .filter_map(|tag| {

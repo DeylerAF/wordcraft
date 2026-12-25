@@ -4,6 +4,7 @@
 //! between the shared `craft-wordmodel` and WordCraft's application document model.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+mod charts;
 mod fit;
 mod looks;
 mod model_bridge;
@@ -81,6 +82,8 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
     // An encrypted package is opened here, so that its drawings can be looked at too.
     let opened = if is_encrypted(bytes) { Some(decrypt(bytes, opts.password)?) } else { None };
     let bytes = opened.as_deref().unwrap_or(bytes);
+    let plain = charts::read(bytes);
+    let bytes = plain.as_deref().unwrap_or(bytes);
     // Read once and thrown away: not worth compressing.
     let marked = presets::changed_package(bytes, |text| marked(text, &keeps), |_| craft_zip::Compression::Stored);
     let shared_opts = craft_docx::ReadOptions {
@@ -153,11 +156,11 @@ pub fn write_as_flattening_radios(doc: &wordcraft_doc::Document, flavor: Flavor)
 }
 
 /// A package the shared writer wrote of `doc` with what that writer doesn't know: the names of
-/// its preset shapes, the looks and the vector sources of its pictures, the theme's format
-/// scheme and the flags of its styles.
+/// its preset shapes, the looks and the vector sources of its pictures, the looks and the workbooks
+/// of its charts, the theme's format scheme and the flags of its styles.
 fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document, marked: &Marked) -> Vec<u8> {
     let bytes = looks::restore_package(presets::restore_package(bytes), &marked.looks);
-    vectors::write(scheme::restore_package(bytes, doc), &doc.media)
+    charts::write(vectors::write(scheme::restore_package(bytes, doc), &doc.media))
 }
 
 /// Write a document as a Flat OPC XML file.
