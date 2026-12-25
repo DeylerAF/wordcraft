@@ -217,6 +217,7 @@ fn label_for(prop: &str) -> Option<&'static str> {
         "dropCapMargin" => "In margin",
         "dropCapDistance" => "Distance from text",
         "dropCapFont" => "Font",
+        "dropCapLetter" => "Size",
         "style" => "Style",
         "numbering" => "Numbering",
         "lang" => "Language",
@@ -276,6 +277,7 @@ fn describe(prop: &str, v: &Value) -> String {
             if names.is_empty() { tl!("None").to_string() } else { names.join(", ") }
         }
         ("dropCap", Value::Number(n)) => crate::i18n::fmt(tl!("{n} lines"), &[("n", &n.to_string())]),
+        ("dropCapLetter", Value::Object(o)) => pt(o.get("size").and_then(Value::as_f64).unwrap_or(0.0)),
         (_, Value::Number(n)) => pt(n.as_f64().unwrap_or(0.0)),
         ("align", Value::String(s)) => tl!(match s.as_str() {
             "center" => "Centered",

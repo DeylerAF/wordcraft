@@ -1490,10 +1490,13 @@ fn tight_row_start(exclusions: &[Exclusion], (top, h, table_h): (f32, f32, f32),
 /// text at the top of the line and puts the extra leading below the baseline; below single it
 /// shrinks the whole box, ascent included (Word's output for docxide-pdf's fixtures: 1.15-spaced
 /// Times New Roman 12pt sits one ascent below the line top, not 1.8pt lower). Exact and at-least
-/// spacing keep the descent below the baseline and the rest above it.
-fn baseline_offset(spacing: LineSpacing, asc: f32, height: f32, desc: f32) -> f32 {
+/// spacing keep the descent below the baseline and the rest above it; letters taller than an exact
+/// line stand out of it above and below, each in its proportion (a drop cap Word made stands on
+/// its last line that way).
+pub(super) fn baseline_offset(spacing: LineSpacing, asc: f32, height: f32, desc: f32) -> f32 {
     match spacing {
         LineSpacing::Multiple(m) => asc * m.min(1.0),
+        LineSpacing::Exactly(_) if asc + desc > height && height > 0.0 => height * asc / (asc + desc),
         LineSpacing::AtLeast(_) | LineSpacing::Exactly(_) => height - desc,
     }
 }

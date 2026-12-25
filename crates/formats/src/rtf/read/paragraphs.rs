@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use wordcraft_doc::para::Run;
-use wordcraft_doc::props::{NumChange, ParaProps, PropChange};
+use wordcraft_doc::props::{LineSpacing, NumChange, ParaProps, PropChange};
 use wordcraft_doc::{Block, InlineObject, Paragraph, RevisionKind};
 
 use super::Reader;
@@ -55,13 +55,17 @@ impl Reader {
                     drop_cap_font: font,
                     ..std::mem::take(&mut paragraph.props)
                 };
-                // its size and its place are those of the lines it takes
+                let line = letter.props.line_spacing;
                 let mut whole = *letter;
                 for run in &mut whole.runs {
-                    (run.props.size, run.props.position, run.props.font) = (None, None, None);
+                    run.props.font = None;
                 }
                 whole.append(paragraph);
                 whole.props = props;
+                whole.settle_drop_cap();
+                if let (Some(own), Some(LineSpacing::Exactly(height))) = (&mut whole.props.drop_cap_letter, line) {
+                    own.line = height;
+                }
                 return Some(whole);
             }
             // two in a row: the first is a paragraph of its own

@@ -918,3 +918,40 @@ fn shared_base64_preserves_command_payload_bytes() {
     assert_eq!(super::objects::base64_decode("Z g\n"), Some(b"f".to_vec()));
     assert_eq!(super::objects::base64_decode("!!!!"), None);
 }
+
+/// A file says of a drop cap how large it is and where it stands, and it's drawn the same from it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_drop_cap_is_drawn_as_it_was() {
+    use crate::layout::Placed;
+
+    let mut s = Session::new(wordcraft_doc::Document::from_text(&"Once upon a time there was a letter as high as three lines. ".repeat(8)));
+    s.sel = Selection::caret(wordcraft_doc::Pos::body(0, 0));
+    s.run("insert.dropCap", &json!({"lines": 3, "distance": 4.0})).unwrap();
+    let dir = std::env::temp_dir().join(format!("wordcraft-drop-cap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let drawn = |s: &mut Session| {
+        let l = s.layout();
+        let found = l.pages[0].items.iter().find_map(|i| if let Placed::Lines { para, .. } = i { para.drop_cap_in_file() } else { None });
+        found.unwrap()
+    };
+    let was = drawn(&mut s);
+    for name in ["x.docx", "x.rtf"] {
+        let path = dir.join(name);
+        s.run("file.save", &json!({"path": path.to_string_lossy(), "copy": true})).unwrap();
+        assert_eq!(s.doc.para_at(&s.sel.focus).unwrap().props.drop_cap_letter, None, "the document itself stays as it is");
+        let mut back = Session::new(crate::io::open_path(&path).unwrap());
+        let own = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.unwrap();
+        assert!((own.size - was.0).abs() <= 0.25 && (own.raise - was.2).abs() <= 0.25, "{name}: {own:?} {was:?}");
+        let is = drawn(&mut back);
+        assert!((is.0 - was.0).abs() <= 0.25 && (is.1 - was.1).abs() <= 0.05, "{name}: {is:?} {was:?}");
+        // Another number of lines, another size.
+        back.sel = Selection::caret(wordcraft_doc::Pos::body(0, 0));
+        back.run("insert.dropCap", &json!({"lines": 4, "keep": true})).unwrap();
+        assert!(drawn(&mut back).0 > was.0 * 1.2, "{name}");
+        back.run("insert.dropCap", &json!({"position": "none"})).unwrap();
+        let p = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap();
+        assert_eq!((p.props.drop_cap_letter, p.runs.len()), (None, 1), "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

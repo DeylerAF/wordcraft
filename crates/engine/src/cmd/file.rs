@@ -487,6 +487,7 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
     // A header/footer just made and left empty isn't saved (#960).
     let copy = super::insert::saved_copy(s);
     let copy = super::references::with_page_results(s, copy);
+    let copy = super::insert::with_drop_caps(s, copy);
     let password = s.password.as_ref().map(crate::io::Password::as_str);
     // A Markdown file's own text goes back as it is while it still says what the document holds;
     // once it doesn't (an edit in the formatted view), the document is written out again.

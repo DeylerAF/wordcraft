@@ -1,7 +1,7 @@
 //! Paragraphs, runs of letters, and what stands among them.
 
 use wordcraft_doc::numbering::LevelSuffix;
-use wordcraft_doc::para::{COLUMN_BREAK, NoteKind, OBJ, PAGE_BREAK, PTabAlign};
+use wordcraft_doc::para::{NoteKind, OBJ, PTabAlign};
 use wordcraft_doc::props::{Align, Border, CharProps, LineSpacing, NumRef, ParaProps, TabAlign, TabLeader, TabStop, TextColor, VertAlign};
 use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::{InlineObject, Paragraph, bidi, link};
@@ -10,14 +10,6 @@ use super::{End, Place, Words, Writer, esc, half_points, is_hidden, iso_to_dttm,
 
 /// Most of a paragraph's tab stops that are written for the ones it has without saying them.
 const MAX_STOPS: u16 = 40;
-
-/// About how high a line is, and a capital letter, in parts of the size of the letters.
-const LINE: f32 = 1.15;
-const CAPITAL: f32 = 0.7;
-/// Where the feet of the letters are in a line whose height is given, and in one that is as high as
-/// they need, in parts of the line and of their size.
-const FEET_OF_LINE: f32 = 0.8;
-const FEET: f32 = 0.9;
 
 /// The kinds of letters that have fonts of their own.
 #[derive(Clone, Copy)]
@@ -415,34 +407,21 @@ impl Writer<'_> {
     /// its own, as high as its lines, and the rest.
     fn large_letter(&self, p: &Paragraph) -> Option<(Paragraph, Paragraph)> {
         let look = self.doc.styles.resolve_para(&p.props);
-        let first = p.text.chars().next().filter(|c| !c.is_whitespace() && !matches!(*c, OBJ | PAGE_BREAK | COLUMN_BREAK))?;
-        if look.drop_cap == 0 || look.numbering.is_some() || p.text.len() == first.len_utf8() {
-            return None;
-        }
+        let (len, own) = self.doc.drop_cap_letter(p).filter(|_| look.numbering.is_none())?;
         let mut letter = p.clone();
-        let mut rest = letter.split_off(first.len_utf8()).ok()?;
+        let mut rest = letter.split_off(len).ok()?;
         rest.props.drop_cap = Some(0);
         rest.section = p.section.clone();
         letter.section = None;
-        let size = self.doc.styles.resolve_char(p.props.style.as_deref(), &letter.runs.first()?.props).size;
-        let line = match look.line_spacing {
-            LineSpacing::Multiple(lines) => size * LINE * lines,
-            LineSpacing::AtLeast(points) => points.max(size * LINE),
-            LineSpacing::Exactly(points) => points,
-        };
-        // from the top of the letters of the first line to the feet of those of the last
-        let (lines, before) = (f32::from(look.drop_cap), line * f32::from(look.drop_cap - 1));
-        let large = size + before / CAPITAL;
-        let lower = before + size * FEET - line * lines * FEET_OF_LINE;
         for props in letter.runs.iter_mut().map(|r| &mut r.props).chain([&mut letter.mark]) {
-            props.size = Some((large * 2.0).round() / 2.0);
-            props.position = Some(-(lower.max(0.0) * 2.0).round() / 2.0);
+            props.size = Some((own.size * 2.0).round() / 2.0);
+            props.position = Some((own.raise * 2.0).round() / 2.0);
             if look.drop_cap_font.is_some() {
                 props.font.clone_from(&look.drop_cap_font);
             }
         }
         letter.props.drop_cap = Some(look.drop_cap);
-        letter.props.line_spacing = Some(LineSpacing::Exactly(line * lines));
+        letter.props.line_spacing = Some(LineSpacing::Exactly(own.line));
         letter.props.keep_next = Some(true);
         Some((letter, rest))
     }

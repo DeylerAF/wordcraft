@@ -9042,6 +9042,73 @@ fn drop_cap_layout(set: impl Fn(&mut wordcraft_doc::props::ParaProps)) -> std::s
     pl
 }
 
+/// How large the letters of a drop cap are, and how high the paragraph's first line.
+fn drop_cap_sizes(pl: &crate::para::ParaLayout) -> (f32, f32) {
+    (pl.styles[pl.clusters[0].style as usize].size, pl.lines[0].height)
+}
+
+#[test]
+fn a_drop_cap_is_as_high_as_its_lines_are_apart() {
+    use wordcraft_doc::props::LineSpacing;
+
+    let (one, apart) = drop_cap_sizes(&drop_cap_layout(|p| p.line_spacing = Some(LineSpacing::Exactly(15.0))));
+    assert_eq!(apart, 15.0);
+    // A capital reaches from the first line's capitals down to the third line's baseline.
+    let pl = drop_cap_layout(|p| p.line_spacing = Some(LineSpacing::Exactly(30.0)));
+    let face = &pl.styles[pl.clusters[0].style as usize].face;
+    let capital = (face.cap_height / face.upem) as f32;
+    let (two, _) = drop_cap_sizes(&pl);
+    assert!(((two - one) * capital - 30.0).abs() < 0.1, "{one} {two}");
+    let (four, _) = drop_cap_sizes(&drop_cap_layout(|p| (p.line_spacing, p.drop_cap) = (Some(LineSpacing::Exactly(30.0)), Some(4))));
+    assert!(((four - two) * capital - 30.0).abs() < 0.1, "{two} {four}");
+}
+
+#[test]
+fn a_drop_cap_that_a_file_sized_is_drawn_so() {
+    use wordcraft_doc::props::LineSpacing;
+
+    let own = |letters, size| wordcraft_doc::props::DropCapLetter { letters, size, line: 0.0, raise: -5.0 };
+    let pl = drop_cap_layout(|p| p.drop_cap_letter = Some(own(1, 57.5)));
+    assert_eq!((drop_cap_sizes(&pl).0, pl.drop_cap.map(|d| d.0)), (57.5, Some(1)));
+    let plain = drop_cap_layout(|_| {});
+    assert!(drop_cap_sizes(&plain).0 != 57.5);
+    // Three letters, as wide as they are together, with the text behind them.
+    let word = drop_cap_layout(|p| p.drop_cap_letter = Some(own(3, 57.5)));
+    assert_eq!(word.drop_cap.map(|d| d.0), Some(3));
+    assert!(word.drop_cap_w > pl.drop_cap_w * 1.5 && word.lines[0].xs[3] >= word.drop_cap_w - 0.5, "{:?}", word.lines[0].xs);
+    let at = |k: usize| word.glyphs[word.clusters[k].g0 as usize].dx;
+    assert!(at(1) - at(0) > pl.drop_cap_w * 0.8 && at(2) > at(1), "one after another");
+
+    // What it is in a file: in a line as high as three of the text, standing on the last one.
+    let (size, line, raise) = pl.drop_cap_in_file().unwrap();
+    assert_eq!(size, 57.5);
+    let (first, third) = (&pl.lines[0], &pl.lines[2]);
+    assert!((line - (third.top + third.height - first.top)).abs() < 0.01);
+    let framed = drop_cap_layout(|p| {
+        (p.drop_cap, p.line_spacing) = (None, Some(LineSpacing::Exactly(line)));
+    });
+    let letters = &pl.styles[pl.clusters[0].style as usize];
+    let feet =
+        if letters.ascent + letters.descent > line { line * letters.ascent / (letters.ascent + letters.descent) } else { line - letters.descent };
+    assert!((feet - raise - (third.baseline - first.top)).abs() < 0.01, "{feet} {raise}");
+    assert!(framed.lines[0].height == line);
+}
+
+/// Letters taller than their exact line stand out of it above and below.
+#[test]
+fn letters_taller_than_an_exact_line_stand_in_its_middle() {
+    use wordcraft_doc::props::LineSpacing;
+
+    let baseline = |height: f32| {
+        let pl = drop_cap_layout(|p| (p.drop_cap, p.line_spacing) = (None, Some(LineSpacing::Exactly(height))));
+        (pl.lines[0].baseline / height, pl.lines[0].text_desc)
+    };
+    let (roomy, descent) = baseline(60.0);
+    assert!((roomy - (60.0 - descent) / 60.0).abs() < 0.001);
+    let ((tight, _), (tighter, _)) = (baseline(8.0), baseline(4.0));
+    assert!((tight - tighter).abs() < 0.001 && (0.7..0.9).contains(&tight), "{tight} {tighter}");
+}
+
 /// #2601: Drop Cap Options. Dropped indents the first lines by the letter's width plus the
 /// distance from the text; In margin leaves every line at the paragraph's indent and hangs the
 /// letter left of it, the distance away; the letter takes the chosen font.

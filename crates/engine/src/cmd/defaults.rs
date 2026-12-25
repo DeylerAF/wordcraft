@@ -266,6 +266,7 @@ fn para_patch(v: &Value) -> Result<ParaProps, CmdError> {
     pp.fmt_change = None;
     pp.num_change = None;
     pp.drop_cap = None;
+    pp.drop_cap_letter = None;
     Ok(pp)
 }
 

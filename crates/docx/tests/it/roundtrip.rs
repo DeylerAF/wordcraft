@@ -210,6 +210,7 @@ fn every_para_prop_round_trips() {
         drop_cap_margin: None,
         drop_cap_distance: None,
         drop_cap_font: None,
+        drop_cap_letter: None,
         frame: Some(wordcraft_doc::props::TextFrame {
             w: Some(144.0),
             h: Some(36.0),
@@ -1355,7 +1356,10 @@ fn shapes_textboxes_equations_dropcaps_round_trip() {
     }
     assert_eq!(got.len(), 2, "drop cap paragraph merges back");
     assert_eq!(got[1].text, dc.text);
-    assert_eq!(got[1].props, dc.props);
+    // The file says how large the letter is.
+    let own = got[1].props.drop_cap_letter.expect("a letter of its own");
+    assert!(own.letters == 1 && own.size > 30.0, "{own:?}");
+    assert_eq!(got[1].props, wordcraft_doc::ParaProps { drop_cap_letter: Some(own), ..dc.props });
 }
 
 /// A group of a picture, a shape and a text box (`wpg:wgp`) comes back as it was saved: its

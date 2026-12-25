@@ -99,6 +99,7 @@ fn paragraph_value_from_shared(source: craft_wordmodel::para::Paragraph, carried
     paragraph.mark = convert(mark)?;
     paragraph.objects = objects.into_iter().map(|o| object_value_from_shared(o, carried)).collect::<Result<_, _>>()?;
     paragraph.section = section.map(|section| convert(*section).map(Box::new)).transpose()?;
+    paragraph.settle_drop_cap();
     Ok(paragraph)
 }
 
@@ -327,6 +328,10 @@ pub(crate) fn from_shared_marked(mut source: craft_wordmodel::Document, looks: V
 /// The number that a picture with this look gets; `None` when there are no more.
 pub(crate) type Number<'a> = &'a dyn Fn(Arc<PictureLook>) -> Option<u32>;
 
+/// How much of a paragraph is a drop cap, in bytes, and the character that goes in its place
+/// ([`crate::drop_caps`]).
+pub(crate) type Letters<'a> = &'a dyn Fn(&wordcraft_doc::Paragraph) -> Option<(usize, char)>;
+
 /// How what the shared model has no place for goes into it.
 #[derive(Clone, Copy)]
 enum Marks<'a> {
@@ -334,9 +339,9 @@ enum Marks<'a> {
     /// formats that know neither.
     Plain,
     /// Preset shapes as freeforms that stand for them, which [`crate::presets`] makes presets again
-    /// in the package written from the model, and pictures with the numbers of their looks, which
-    /// [`crate::looks`] puts back in it.
-    Marked(Number<'a>),
+    /// in the package written from the model, pictures with the numbers of their looks, which
+    /// [`crate::looks`] puts back in it, and drop caps with the characters that stand for them.
+    Marked(Number<'a>, Letters<'a>),
 }
 
 fn blocks_to_shared(source: &wordcraft_doc::Blocks, marks: Marks) -> Result<craft_wordmodel::Blocks, DocxError> {
@@ -395,7 +400,25 @@ fn paragraph_value_to_shared(source: &wordcraft_doc::para::Paragraph, marks: Mar
     paragraph.mark = convert(sanitize_char_props(source.mark.clone()))?;
     paragraph.objects = source.objects.iter().map(|o| object_value_to_shared(o, marks)).collect::<Result<_, _>>()?;
     paragraph.section = source.section.as_ref().map(|section| convert_ref(section.as_ref()).map(Box::new)).transpose()?;
+    if let Marks::Marked(_, letters) = marks
+        && let Some((len, sign)) = letters(source)
+    {
+        put_sign(&mut paragraph, len, sign);
+    }
     Ok(paragraph)
+}
+
+/// Puts `sign` in place of the first `len` bytes of a paragraph's text, in the look of the first.
+fn put_sign(paragraph: &mut craft_wordmodel::para::Paragraph, len: usize, sign: char) {
+    let (Some(rest), Some(props)) = (paragraph.text.get(len..), paragraph.runs.first().map(|run| run.props.clone())) else { return };
+    paragraph.text = format!("{sign}{rest}");
+    let mut left = len;
+    for run in &mut paragraph.runs {
+        let taken = run.len.min(left);
+        (run.len, left) = (run.len - taken, left - taken);
+    }
+    paragraph.runs.retain(|run| run.len > 0);
+    paragraph.runs.insert(0, craft_wordmodel::para::Run { len: sign.len_utf8(), props });
 }
 
 fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, marks: Marks) -> Result<craft_wordmodel::para::InlineObject, DocxError> {
@@ -407,7 +430,7 @@ fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, marks: Mar
             let mut float = float.clone();
             let look = float.look.take();
             let mut fx: craft_wordmodel::picfx::PicFx = convert_ref(fx)?;
-            if let (Some(look), Marks::Marked(number)) = (look, marks) {
+            if let (Some(look), Marks::Marked(number, _)) = (look, marks) {
                 fx.soft_edge_emu = number(look);
             }
             Ok(Target::Image {
@@ -431,7 +454,7 @@ fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, marks: Mar
             canvas: canvas.as_ref().map(convert_ref).transpose()?,
         }),
         Source::Shape { kind: wordcraft_doc::para::ShapeKind::Freeform, w, h, freeform, extra, .. }
-            if matches!(marks, Marks::Marked(_)) && extra.preset.is_some() =>
+            if matches!(marks, Marks::Marked(..)) && extra.preset.is_some() =>
         {
             let alpha = freeform.as_ref().map_or(1.0, |f| f.alpha);
             let named = extra.preset.as_deref().and_then(|p| crate::presets::stand_in(p, *w, *h, alpha));
@@ -522,8 +545,8 @@ pub fn to_shared_model(source: &wordcraft_doc::Document) -> Result<craft_wordmod
 /// Converts a WordCraft document to the shared model for a package whose preset shapes and picture
 /// looks are put back afterwards ([`crate::presets::restore_package`],
 /// [`crate::looks::restore_package`]); `number` keeps each look.
-pub(crate) fn to_shared_marked(source: &wordcraft_doc::Document, number: Number) -> Result<craft_wordmodel::Document, DocxError> {
-    to_shared(source, Marks::Marked(number))
+pub(crate) fn to_shared_marked(source: &wordcraft_doc::Document, number: Number, letters: Letters) -> Result<craft_wordmodel::Document, DocxError> {
+    to_shared(source, Marks::Marked(number, letters))
 }
 
 fn to_shared(source: &wordcraft_doc::Document, marks: Marks) -> Result<craft_wordmodel::Document, DocxError> {

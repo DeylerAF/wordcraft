@@ -344,6 +344,21 @@ pub struct NumRef {
     pub level: u8,
 }
 
+/// The large letters of a drop cap as a file has them: in a frame of one line, which is as high as
+/// the lines beside it ([`ParaProps::drop_cap_letter`]).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DropCapLetter {
+    /// How many there are: a quotation mark can stand before the letter, or a whole word be large.
+    pub letters: u8,
+    /// Their size, points; 0 = as high as the lines.
+    pub size: f32,
+    /// The height of their line, points; 0 when it isn't known.
+    pub line: f32,
+    /// How far they are raised in it, points; negative when they are lowered.
+    pub raise: f32,
+}
+
 /// A text frame's placement (`w:framePr`, ECMA-376 §17.3.1.11), in points. Offsets apply when
 /// the matching alignment is unset; anchors and the wrap keep OOXML's names.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -476,6 +491,10 @@ pub struct ParaProps {
     /// The drop cap letter's font family (the cap run's `w:rFonts`). Unset = the text's font.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drop_cap_font: Option<String>,
+    /// How large the drop cap is and how it stands, from a file that says so. Unset = one letter
+    /// as high as its lines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drop_cap_letter: Option<DropCapLetter>,
     /// A text frame (`w:framePr` other than a drop cap): the paragraph is placed apart from the
     /// text, which may wrap around it — a footer's page number in a frame, for instance.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -536,7 +555,7 @@ impl ParaProps {
 
     fn overlay_pagination(&mut self, patch: &ParaProps) {
         overlay_fields!(self, patch; keep_next, keep_lines, page_break_before, widow_control, outline_level, numbering, suppress_hyphens, suppress_line_numbers,
-            drop_cap, drop_cap_margin, drop_cap_distance, drop_cap_font, frame, snap_to_grid);
+            drop_cap, drop_cap_margin, drop_cap_distance, drop_cap_font, drop_cap_letter, frame, snap_to_grid);
     }
 
     fn overlay_script_layout(&mut self, patch: &ParaProps) {

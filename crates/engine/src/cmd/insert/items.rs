@@ -5,6 +5,9 @@ use super::{
     delete_selection, json, p, para_block, sel_result, type_text, type_text_with_lang,
 };
 use std::collections::BTreeSet;
+use wordcraft_doc::Path;
+use wordcraft_doc::props::DropCapLetter;
+use wordcraft_layout::Placed;
 
 fn story_has_page_field(doc: &wordcraft_doc::Document, story: StoryRef, except: Option<usize>) -> bool {
     let Some(blocks) = doc.story(story) else { return false };
@@ -625,13 +628,51 @@ pub(super) fn drop_cap(s: &mut Session, v: &Value) -> CmdResult {
             if p.drop_cap_font.is_none() && inherited.drop_cap_font.is_some_and(|f| !f.trim().is_empty()) {
                 p.drop_cap_font = Some(String::new());
             }
+            // Its size is that of its lines and its font.
+            if lines_given || font_given {
+                p.drop_cap_letter = cap.drop_cap_letter.map(|own| DropCapLetter { size: 0.0, line: 0.0, raise: 0.0, ..own });
+            }
         } else {
             p.drop_cap = (!none).then_some(lines);
             p.drop_cap_margin = (!none && margin).then_some(true);
             p.drop_cap_distance = (!none && distance > 0.0).then_some(distance);
             p.drop_cap_font = font.clone().filter(|_| !none);
+            p.drop_cap_letter = None;
         }
     })
+}
+
+/// The document to save, with how each drop cap in it stands: `copy` or, when it's needed for that,
+/// one of the session's own. A file says how large the letters are, how high their line is and how
+/// far they are lowered in it; the pages know.
+pub(crate) fn with_drop_caps(s: &mut Session, copy: Option<wordcraft_doc::Document>) -> Option<wordcraft_doc::Document> {
+    let stories = std::iter::once(StoryRef::Body).chain(s.doc.parts.keys().map(|id| StoryRef::Part(*id)));
+    let paths = stories.flat_map(|story| s.doc.para_paths(story).into_iter().map(move |path| (story, path)));
+    let with_cap = |(story, path): &(StoryRef, Path)| s.doc.para(*story, path).is_some_and(|p| p.props.drop_cap.is_some_and(|lines| lines > 0));
+    let places: Vec<(StoryRef, Path)> = paths.filter(with_cap).collect();
+    if places.is_empty() {
+        return copy;
+    }
+    let layout = s.page_layout();
+    let mut out = copy;
+    for (story, path) in places {
+        let Some(own) = s.doc.para(story, &path).map(|p| p.props.drop_cap_letter) else { continue };
+        let pages = layout.pages.iter().flat_map(|page| page.items.iter().chain(&page.header).chain(&page.footer));
+        let shown = pages.clone().find_map(|item| match item {
+            Placed::Lines { para, story: at, path: of, l0: 0, .. } if *at == story && *of == path => Some(para.clone()),
+            _ => None,
+        });
+        let Some((size, line, raise)) = shown.and_then(|para| para.drop_cap_in_file()) else { continue };
+        // What the file said stays while the letters still stand there.
+        let raise = own.filter(|own| own.size > 0.0 && (own.raise - raise).abs() < 1.0).map_or(raise, |own| own.raise);
+        let told = DropCapLetter { letters: own.map_or(1, |own| own.letters), size, line, raise };
+        if own != Some(told)
+            && let Ok(p) = out.get_or_insert_with(|| s.doc.clone()).para_mut(story, &path)
+        {
+            p.props.drop_cap_letter = Some(told);
+        }
+    }
+    out
 }
 
 /// Insert › Drop Cap at the caret: the menu's highlight and the Drop Cap dialog's values.

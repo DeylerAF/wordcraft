@@ -1,4 +1,4 @@
-use super::bidi::{Dir, bidi_levels, visual_order};
+use super::bidi::{Dir, bidi_levels, strong_rtl, visual_order};
 use super::builder::{Builder, left_out, overstrike};
 use super::chars::caps_char;
 use super::grid::{auto_space, snap_chars};
@@ -9,8 +9,8 @@ use super::proof::{ProofRun, is_list_item, proof_issues};
 use wordcraft_fonts::ShapeContext;
 
 use super::{
-    Arc, COLUMN_BREAK, CharProps, Document, FIELD_SHADING, InlineObject, LINE_BREAK, NoteKind, OBJ, PAGE_BREAK, PTabAlign, PTabBase, ParaLayout,
-    Paragraph, ResolvedChar, ResolvedPara, TabLeader, field_code_text, field_text_on, reference_link,
+    Arc, COLUMN_BREAK, CharProps, Document, FIELD_SHADING, InlineObject, LINE_BREAK, LineSpacing, NoteKind, OBJ, PAGE_BREAK, PTabAlign, PTabBase,
+    ParaLayout, Paragraph, ResolvedChar, ResolvedPara, TabLeader, field_code_text, field_text_on, reference_link,
 };
 
 /// A run's formatting resolved in the paragraph's style and table.
@@ -33,8 +33,8 @@ struct Cx<'a> {
     rp: &'a ResolvedPara,
     res: Resolver<'a>,
     math_props: wordcraft_doc::math::MathProps,
-    /// The first character, if it is to be a drop cap.
-    drop_first: Option<char>,
+    /// How much of the text is a drop cap, in bytes: 0 for none.
+    drop_cap: usize,
     /// The text on the page, when its letters can join across runs (see [`shown_text`]).
     shown: Option<String>,
 }
@@ -181,13 +181,15 @@ fn list_indents(rp: &mut ResolvedPara, p: &Paragraph, env: &ParaEnv) {
     }
 }
 
-/// The first character, if it is to be a drop cap.
-fn drop_cap_char(p: &Paragraph, rp: &ResolvedPara) -> Option<char> {
-    (rp.drop_cap > 0)
-        .then(|| p.text.chars().next())
-        .flatten()
-        .filter(|c| !matches!(*c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r' | ' '))
-        .filter(|c| p.text.len() > c.len_utf8())
+/// How much of the text is a drop cap, in bytes: its first letter, or as many as the file says,
+/// with more text behind them.
+fn drop_cap_len(p: &Paragraph, rp: &ResolvedPara) -> usize {
+    if rp.drop_cap == 0 {
+        return 0;
+    }
+    let most = rp.drop_cap_letter.map_or(1, |l| usize::from(l.letters));
+    let letters = p.text.chars().take(most).take_while(|c| !matches!(*c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r' | ' '));
+    Some(letters.map(char::len_utf8).sum()).filter(|len| *len < p.text.len()).unwrap_or(0)
 }
 
 /// A field's result with the link of the reference it makes, if its run has none.
@@ -276,7 +278,7 @@ impl<'a> Shaped<'a> {
     fn visible_run(&mut self, cx: &Cx, (rc, props): (&Arc<ResolvedChar>, &CharProps), range: &std::ops::Range<usize>, text: &str) {
         let shown_start = self.shown_at;
         let around = self.next_shown(cx, text.len());
-        let mut seg = self.drop_cap_letter(cx, rc, text, range.start);
+        let mut seg = self.drop_cap_letters(cx, rc, text, range.start);
         if seg > 0 {
             // A drop cap is drawn apart from its word: nothing after it joins it, in this run or
             // in the runs after it (the letter can be formatted on its own).
@@ -312,37 +314,58 @@ impl<'a> Shaped<'a> {
         ShapeContext { before: shown.get(self.shown_floor.min(start)..start).unwrap_or(""), after: shown.get(self.shown_at..).unwrap_or("") }
     }
 
-    /// Drop cap: the first character, sized so its capital spans `lines` lines. Returns how much
-    /// of the run's text it took.
-    fn drop_cap_letter(&mut self, cx: &Cx, rc: &Arc<ResolvedChar>, text: &str, start: usize) -> usize {
+    /// Drop cap: the letters at the beginning, of the size the file gives them or sized to their
+    /// lines. Returns how much of the run's text they took.
+    fn drop_cap_letters(&mut self, cx: &Cx, rc: &Arc<ResolvedChar>, text: &str, start: usize) -> usize {
         let rp = cx.rp;
-        let Some(c) = cx.drop_first.filter(|_| start == 0) else { return 0 };
-        let Some(first) = text.get(..c.len_utf8()) else { return 0 };
-        let line_h = (rc.size * 1.2).max(1.0);
-        let lines = rp.drop_cap as f32;
-        // Capital height is ~0.7 em: the letter's cap spans from line 1's caps to line N's baseline.
+        let Some(letters) = text.get(..cx.drop_cap.min(text.len())).filter(|letters| start == 0 && !letters.is_empty()) else { return 0 };
         let mut big = (**rc).clone();
-        // `clamp` would panic here when the text itself is larger than 1000 pt.
-        big.size = (((lines - 1.0) * line_h + rc.size * 0.7) / 0.7).min(1000.0).max(rc.size);
         if let Some(f) = &rp.drop_cap_font {
             big.font = f.clone();
             big.font_cs = f.clone();
             big.font_ea = Some(f.clone());
             big.font_ea_theme = None;
         }
+        big.size = match rp.drop_cap_letter {
+            Some(own) if own.size > 0.0 => own.size.clamp(1.0, 1638.0),
+            // `clamp` would panic here when the text itself is larger than 1000 pt.
+            _ => self.drop_cap_size(rp, rc, &big).min(1000.0).max(rc.size),
+        };
         let before = self.b.clusters.len();
-        self.b.shape(first, 0, &Arc::new(big), None);
+        self.b.shape(letters, 0, &Arc::new(big), None);
         let w: f32 = self.b.clusters.get(before..).map(|c| c.iter().map(|c| c.adv).sum()).unwrap_or(0.0);
         // Dropped: the first lines step aside by the letter and its distance from the text.
         // In margin: they keep their indent and the letter hangs left of them.
         let indent = if rp.drop_cap_margin { 0.0 } else { w + rp.drop_cap_distance };
         self.drop_cap = Some((self.b.clusters.len() - before, rp.drop_cap, indent));
         self.drop_cap_w = w;
-        // The letter hangs beside the text; lines flow at the indent `break_lines` adds.
+        // The letters hang beside the text, one after another; lines flow at the indent
+        // `break_lines` adds.
+        let rtl = letters.chars().find_map(strong_rtl).unwrap_or(rp.bidi);
+        let mut done = 0.0;
         for c in self.b.clusters.iter_mut().skip(before) {
-            c.adv = 0.0;
+            let adv = std::mem::take(&mut c.adv);
+            let x = if rtl { w - done - adv } else { done };
+            self.b.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten().for_each(|g| g.dx += x);
+            done += adv;
         }
-        c.len_utf8()
+        letters.len()
+    }
+
+    /// The size in which a capital of `big` reaches from the top of the first line's capitals down
+    /// to the baseline of the last line it drops through; the text beside it is `rc`.
+    fn drop_cap_size(&mut self, rp: &ResolvedPara, rc: &Arc<ResolvedChar>, big: &ResolvedChar) -> f32 {
+        let (text, large) = (self.b.style(rc, None, false, false), self.b.style(&Arc::new(big.clone()), None, false, false));
+        let (Some(text), Some(large)) = (self.b.styles.get(text as usize), self.b.styles.get(large as usize)) else { return rc.size };
+        // About 0.7 em where the font doesn't say.
+        let capital = |st: &StyleRun| Some((st.face.cap_height / st.face.upem.max(1.0)) as f32).filter(|c| (0.4..1.2).contains(c)).unwrap_or(0.7);
+        let (ascent, descent) = text.line_extent();
+        let line = match rp.line_spacing {
+            LineSpacing::Multiple(lines) => (ascent + descent) * lines,
+            LineSpacing::AtLeast(height) => height.max(ascent + descent),
+            LineSpacing::Exactly(height) => height,
+        };
+        (f32::from(rp.drop_cap.max(1) - 1) * line.max(1.0) + rc.size * capital(text)) / capital(large)
     }
 
     /// The cluster for the special character `c` (a tab, a break or an object).
@@ -769,8 +792,7 @@ pub(crate) fn layout_para_in(p: &Paragraph, env: &ParaEnv, db: &wordcraft_fonts:
         substituted: Vec::new(),
         font_notices: Default::default(),
     };
-    let mut cx =
-        Cx { p, env, rp: &rp, res, math_props: doc.settings.math.clone().unwrap_or_default(), drop_first: drop_cap_char(p, &rp), shown: None };
+    let mut cx = Cx { p, env, rp: &rp, res, math_props: doc.settings.math.clone().unwrap_or_default(), drop_cap: drop_cap_len(p, &rp), shown: None };
     cx.shown = shown_text(&cx);
     let mut sh = Shaped::new(b, env.eq_number);
     let mark_rc = cx.res.char(&p.mark);

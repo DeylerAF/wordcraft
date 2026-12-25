@@ -128,6 +128,22 @@ pub struct ParaLayout {
 }
 
 impl ParaLayout {
+    /// The drop cap as a file has it, in a line as high as those beside it: how large the letters
+    /// are, that height, and how far to raise them there to stand on the last of those lines.
+    pub fn drop_cap_in_file(&self) -> Option<(f32, f32, f32)> {
+        let (_, lines, _) = self.drop_cap?;
+        let letters = self.styles.get(self.clusters.first()?.style as usize)?;
+        let (first, lines) = (self.lines.first()?, usize::from(lines.max(1)));
+        let (bottom, feet) = match self.lines.get(lines - 1) {
+            Some(last) => (last.top + last.height, last.baseline),
+            // As if there were as many as it drops through.
+            None => (first.top + first.height * lines as f32, first.baseline + first.height * (lines - 1) as f32),
+        };
+        let height = bottom - first.top;
+        let baseline = lines::baseline_offset(LineSpacing::Exactly(height), letters.ascent, height, letters.descent);
+        Some((letters.size, height, baseline - (feet - first.top)))
+    }
+
     /// Whether its first line is the one it shares with the paragraph before, whose mark is
     /// hidden (#3986), rather than a line of its own below it (its first word didn't fit there).
     pub(crate) fn shares_line(&self) -> bool {

@@ -19,6 +19,7 @@ pub mod cluster;
 pub mod collate;
 pub mod connector;
 pub mod control;
+mod drop_cap;
 pub mod edit;
 pub mod effects;
 pub mod encoding;
