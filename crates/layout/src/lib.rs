@@ -64,6 +64,7 @@ mod metafile;
 mod missing;
 mod notes;
 mod page;
+mod para_box;
 mod pass;
 mod placed;
 mod strict;

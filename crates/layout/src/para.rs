@@ -25,6 +25,7 @@ mod lines;
 mod model;
 mod paragraph;
 mod proof;
+mod rows;
 mod tabs;
 
 pub use bidi::{bidi_levels, visual_order};
@@ -53,6 +54,7 @@ pub(crate) use paragraph::starts_column;
 #[cfg(test)]
 pub(crate) use paragraph::word_widths;
 pub use proof::{ProofRun, is_list_item, paragraph_issues, proof_runs, proof_text};
+pub use rows::Band;
 
 /// The East Asian family requested by layout for this run, before installed-font substitution.
 /// A theme slot takes precedence over the inherited name and can have no resolved face.
@@ -125,6 +127,9 @@ pub struct ParaLayout {
     pub joined: bool,
     /// How tall the line breaker takes a row to be when it checks it against wrap areas.
     pub(crate) row_est: f32,
+    /// What floating objects leave of its rows, where they take something of them and it has
+    /// shading or borders.
+    pub bands: Vec<Band>,
 }
 
 impl ParaLayout {

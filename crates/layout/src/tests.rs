@@ -32,6 +32,7 @@ mod nested_table;
 mod numeral;
 mod office_widths;
 mod pages;
+mod para_box;
 mod picture_glue;
 mod picture_glue_touching;
 mod styleref;

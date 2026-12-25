@@ -9,7 +9,7 @@ use super::placed::Placed;
 use super::table_flow::below;
 use super::{
     Anchor, Arc, Block, Blocks, Border, Document, Float, FloatAlign, HashMap, ParaLayout, Paragraph, Path, Rect, StoryRef, TableFloat, TextDirection,
-    Wrap, WrapText, display, para, table,
+    Wrap, WrapText, para, para_box, table,
 };
 
 /// Cell identity is independent of optional table-style formatting.
@@ -1064,24 +1064,22 @@ pub(crate) fn push_para(
         return y + h;
     };
     let (y_own, e) = if shared { (y + own.top - first.top, Edges { top: 0.0, up: 0.0, ..e }) } else { (y, e) };
-    // Indents are logical: a right-to-left paragraph's start indent (and hanging indent) is on the right.
-    let start = pl.rp.indent_left.min(pl.rp.indent_left + pl.rp.indent_first);
-    let (li, ri) = if pl.rp.bidi { (pl.rp.indent_right, start) } else { (start, pl.rp.indent_right) };
-    let left = x + li;
-    let right = x + width - ri;
+    let edges = pl.edges(width);
+    let (left, right) = (x + edges.0, x + edges.1);
     let (top, bottom) = (y_own - e.top - e.up, y + h + e.bottom);
+    let rows = |sides| para_box::rows(pl, (own, last), (x, y_own), (top, bottom), ((left, right), sides));
     // The outer edges of the side borders.
     let sides = pl.rp.borders.unwrap_or_default();
     let (lx, rx) = (left - border_room(sides.left), right + border_room(sides.right));
     if let Some(c) = pl.rp.shading {
         let pad = pl.rp.borders.as_ref().map(|b| b.left.map(|l| l.space).unwrap_or(4.0)).unwrap_or(0.0);
-        let (sl, sr) = (lx.min(left - pad), rx.max(right + pad));
-        items.push(Placed::Fill { rect: Rect::new(sl, top, sr - sl, bottom - top), color: c });
+        let sides = (lx.min(left - pad), rx.max(right + pad));
+        items.extend(para_box::fills(&rows(sides)).into_iter().map(|rect| Placed::Fill { rect, color: c }));
     }
     items.push(lines);
     if let Some(b) = &pl.rp.borders {
         // All four lines lie beyond their distance from the text (`lx`, `rx`: the side lines'
-        // outer edges); `box_rules` runs the top and bottom over the side lines to those edges.
+        // outer edges); `rules` runs the top and bottom over the side lines to those edges.
         let half = |o: Option<Border>| o.filter(Border::is_visible).map_or(0.0, |t| t.width / 2.0);
         let (cl, cr) = (lx + half(b.left), rx - half(b.right));
         let tb = b.top.filter(|t| e.top > 0.0 && t.is_visible());
@@ -1089,7 +1087,7 @@ pub(crate) fn push_para(
         let ty = tb.map_or(top, |t| y_own - t.space - t.width / 2.0);
         let by = bb.map_or(bottom, |t| y + h + t.space + t.width / 2.0);
         // Open at the top where it goes on over the shared line.
-        box_rules(items, (cl, ty, cr, by), [tb, bb, b.left, b.right], [e.joined[0] || shared, e.joined[1]]);
+        para_box::rules(items, (cl, ty, cr, by), [tb, bb, b.left, b.right], [e.joined[0] || shared, e.joined[1]], &rows((cl, cr)));
     }
     y + h
 }
@@ -1103,41 +1101,47 @@ pub(crate) fn push_para(
 /// entries of the fills taken out, keeping the order of the rest. The joined fills are marked
 /// and taken out together, so a long run of shaded paragraphs (Web view's one page) costs one pass.
 pub(crate) fn join_shading(items: &mut Vec<Placed>, reading: &mut Vec<usize>) {
-    let shading = |items: &[Placed], k: usize| match (items.get(k), items.get(k + 1)) {
-        (Some(Placed::Fill { rect, color }), Some(Placed::Lines { para, .. })) if para.rp.shading == Some(*color) => Some((*rect, *color)),
-        _ => None,
+    // How many fills there are from `k` on that are one paragraph's shading, and their colour.
+    let shading = |items: &[Placed], k: usize| {
+        let Some(Placed::Fill { color, .. }) = items.get(k) else { return None };
+        let n = items.get(k..)?.iter().take_while(|it| matches!(it, Placed::Fill { color: c, .. } if c == color)).count();
+        matches!(items.get(k + n), Some(Placed::Lines { para, .. }) if para.rp.shading == Some(*color)).then_some((n, *color))
     };
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     // The paragraph shading that the next one may join.
-    let mut open: Option<usize> = None;
+    let mut open: Vec<usize> = Vec::new();
     let mut gone = vec![false; items.len()];
     let mut k = 0;
     while k < items.len() {
-        if let Some((rect, color)) = shading(items, k) {
-            if let Some(o) = open
-                && let Some(Placed::Fill { rect: above, color: c }) = items.get_mut(o)
-                && *c == color
-                && near(above.x, rect.x)
-                && near(above.w, rect.w)
-                && near(above.bottom(), rect.y)
-            {
-                *above = Rect::new(above.x, above.y, above.w, rect.bottom() - above.y);
-                if let Some(g) = gone.get_mut(k) {
+        if let Some((n, color)) = shading(items, k) {
+            let above = std::mem::take(&mut open);
+            for own in k..k + n {
+                let Some(Placed::Fill { rect, .. }) = items.get(own) else { continue };
+                let rect = *rect;
+                let joins = |it: Option<&Placed>| {
+                    matches!(it, Some(Placed::Fill { rect: a, color: c })
+                        if *c == color && near(a.x, rect.x) && near(a.w, rect.w) && near(a.bottom(), rect.y))
+                };
+                let Some(o) = above.iter().copied().find(|o| joins(items.get(*o))) else {
+                    open.push(own);
+                    continue;
+                };
+                if let (Some(Placed::Fill { rect: a, .. }), Some(g)) = (items.get_mut(o), gone.get_mut(own)) {
+                    *a = Rect::new(a.x, a.y, a.w, rect.bottom() - a.y);
                     *g = true;
+                    open.push(o);
                 }
-                k += 1;
-                continue;
             }
-            open = Some(k);
-        } else {
-            match items.get_mut(k) {
-                Some(Placed::Lines { .. } | Placed::Rule { .. }) => {}
-                Some(Placed::Clip { items: inner, .. }) => {
-                    join_shading(inner, &mut Vec::new());
-                    open = None;
-                }
-                _ => open = None,
+            k += n;
+            continue;
+        }
+        match items.get_mut(k) {
+            Some(Placed::Lines { .. } | Placed::Rule { .. }) => {}
+            Some(Placed::Clip { items: inner, .. }) => {
+                join_shading(inner, &mut Vec::new());
+                open.clear();
             }
+            _ => open.clear(),
         }
         k += 1;
     }
@@ -1155,24 +1159,8 @@ pub(crate) fn join_shading(items: &mut Vec<Placed>, reading: &mut Vec<usize>) {
 }
 
 /// The visible lines of a border box with corners `(x0, y0)` and `(x1, y1)` (`[top, bottom, left,
-/// right]`), ending square as Word draws them: a top or bottom line runs on over half the side
-/// line it meets, or half its own width where there is none, so single-line boxes close at the
-/// corners; a side line runs on to the outer edge of the top or bottom line it meets, or by half
-/// its own width where there is none, unless the box goes on there (`joined`: at the top, at the
-/// bottom).
+/// right]`), as [`para_box::rules`] draws them around a whole box.
 pub(crate) fn box_rules(items: &mut Vec<Placed>, (x0, y0, x1, y1): (f32, f32, f32, f32), sides: [Option<Border>; 4], joined: [bool; 2]) {
-    let [top, bottom, left, right] = sides.map(|b| b.filter(Border::is_visible));
-    let half = |t: &Border| display::rule_width(t) / 2.0;
-    for (t, y) in [(top, y0), (bottom, y1)] {
-        if let Some(t) = t {
-            let over = |side: Option<Border>| half(&side.unwrap_or(t));
-            items.push(Placed::Rule { x0: x0 - over(left), y0: y, x1: x1 + over(right), y1: y, border: t });
-        }
-    }
-    for (t, x) in [(left, x0), (right, x1)] {
-        if let Some(t) = t {
-            let end = |o: Option<Border>, joined: bool| if joined { 0.0 } else { half(&o.unwrap_or(t)) };
-            items.push(Placed::Rule { x0: x, y0: y0 - end(top, joined[0]), x1: x, y1: y1 + end(bottom, joined[1]), border: t });
-        }
-    }
+    let all = [para_box::Rows { top: y0, bottom: y1, spans: vec![(x0, x1)] }];
+    para_box::rules(items, (x0, y0, x1, y1), sides, joined, &all);
 }

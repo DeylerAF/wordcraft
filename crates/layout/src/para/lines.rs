@@ -209,7 +209,9 @@ pub(super) fn break_lines(pl: &mut ParaLayout, env: &ParaEnv, mark_style: u32, l
             break;
         }
     }
+    let layout_2013 = bk.layout_2013;
     bk.finish(pl);
+    pl.bands = super::rows::bands(pl, env.exclusions, width, layout_2013);
 }
 
 impl<'e> Breaker<'e> {
@@ -1530,7 +1532,7 @@ pub(crate) fn block_spans(exclusions: &[Exclusion], height: f32, bounds: (f32, f
     wrap_spans(exclusions, (0.0, height, height.next_down()), bounds, bounds, None)
 }
 
-fn wrap_spans(
+pub(super) fn wrap_spans(
     exclusions: &[Exclusion],
     (top, h, table_h): (f32, f32, f32),
     (lo, hi): (f32, f32),
