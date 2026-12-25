@@ -359,10 +359,12 @@ fn editable_smart_art_takes_resize_handles_but_not_a_move() {
     assert!(r.rect.w > hit.rect.w + 1.0, "a handle resizes it: {:?} -> {:?}", hit.rect, r.rect);
     let app = h.state_mut();
     let (w0, h0) = (hit.rect.w, hit.rect.h);
-    assert!(app.run("arrange.bounds", json!({"width": w0 / 2.0, "height": h0 / 2.0})).is_err());
-    app.run("picture.size", json!({"width": w0 / 2.0, "height": h0 / 2.0, "lockAspect": false})).unwrap();
-    let hit = app.session.layout().object(&Pos::body(0, 0), 0).expect("laid out");
-    assert!((hit.rect.w - w0 / 2.0).abs() < 1.0);
+    // Commands resize it too.
+    for (command, k) in [("arrange.bounds", 0.5), ("picture.size", 0.75)] {
+        app.run(command, json!({"width": w0 * k, "height": h0 * k, "lockAspect": false})).unwrap();
+        let hit = app.session.layout().object(&Pos::body(0, 0), 0).expect("laid out");
+        assert!((hit.rect.w - w0 * k).abs() < 1.0, "{command}: {:?}", hit.rect);
+    }
 }
 /// Drags from where a box's rotate handle sits (as the rotation tests place it) a quarter turn
 /// round the object at the start of the body, and returns the angle it ends at.

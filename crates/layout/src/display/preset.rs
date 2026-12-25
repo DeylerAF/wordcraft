@@ -1,9 +1,10 @@
 //! Preset shapes as they are drawn: the pieces the catalogue gives them, each with its shade of
 //! the shape's fill, over the shape's shadow and glow.
 
-use super::objects::{ShapeLook, arrow_inset, arrowhead, path_stroke_width, shorten_ends};
+use super::heads::{arrow_inset, arrowhead};
+use super::objects::{ShapeLook, path_stroke_width, shorten_ends};
 use super::{Draw, Paint, PathSeg, Rect, Rgb};
-use wordcraft_doc::effects::{ShapeEffects, bands};
+use wordcraft_doc::effects::ShapeEffects;
 use wordcraft_doc::preset::Preset;
 
 /// The draws of `preset` at `rect`, filled with `fill`.
@@ -51,18 +52,18 @@ fn effect_draws(rect: Rect, preset: &Preset, fill: &Paint, (effects, line): (Sha
         }
     };
     if let Some(s) = fx.shadow {
-        for (grow, alpha) in bands(-s.blur / 2.0, s.blur / 2.0, s.opacity()) {
-            band(grow + line, s.offset(), Paint::Solid(s.color, alpha));
+        for step in s.bands() {
+            band(step.grow + line, s.offset(), Paint::Solid(s.color, step.alpha));
         }
     }
     if let Some(g) = fx.glow {
-        for (grow, alpha) in bands(0.0, g.size, g.opacity()) {
-            band(grow + line, (0.0, 0.0), Paint::Solid(g.color, alpha));
+        for step in g.bands() {
+            band(step.grow + line, (0.0, 0.0), Paint::Solid(g.color, step.alpha));
         }
     }
     let Some(radius) = fx.soft_edge else { return false };
-    for (grow, paint) in fill.soft_bands(radius.min(rect.w.min(rect.h) / 2.0).max(0.0)) {
-        band(grow, (0.0, 0.0), paint);
+    for (step, paint) in fill.soft_bands(radius, rect.w.min(rect.h)) {
+        band(step.grow, (0.0, 0.0), paint);
     }
     true
 }

@@ -1,7 +1,7 @@
 use super::export::Fit;
 use super::glyphs::{baseline, cluster_ends, glyph_id, glyph_outlines, left_to_right, split_clusters_with_actual, visual_order};
 use super::options::{PdfError, PdfOptions};
-use super::paint::{append_path, fill, grown, norm, ok, paint_fill, pdf_line_cap, rect_path, shape_effects, shape_path};
+use super::paint::{append_path, band_path, clipping, fill, grown, norm, ok, paint_fill, pdf_line_cap, rect_path, shape_effects, shape_path};
 use super::picture::{Vector, build_vector, load_image, paint_of, vector_picture};
 use super::tags::{Role, TagEntry, build_tag_tree, figure_alt, graphic_alt, holds_picture, holds_text};
 use super::{
@@ -222,9 +222,9 @@ impl Exporter<'_> {
                 }
                 s.pop();
             }
-            // A turned picture cut at its line's top and bottom.
-            Draw::Clip { rect, items } => {
-                let Some(clip) = rect_path(rect) else { return };
+            // A turned picture cut at its line's top and bottom, or to a shape.
+            Draw::Clip { .. } | Draw::Cut { .. } => {
+                let Some((clip, _, items)) = clipping(d) else { return };
                 s.push_clip_path(&clip, &FillRule::NonZero);
                 for it in items {
                     self.rotated_pictures(s, it, source);
@@ -296,12 +296,12 @@ impl Exporter<'_> {
             Draw::Rotated { items, .. } if items.iter().any(holds_picture) => self.rotated_pictures(s, d, Some((story, path))),
             Draw::Turned { .. } | Draw::Rotated { .. } if self.opts.links && draw::has_turned_link(d) => self.draw_linked_turn(s, d, idx, clip),
             Draw::Turned { .. } => self.tagged(s, Role::Para(idx), None, |me, s| me.draw(s, d)),
-            // A clip (a turned picture cut at its line, an exact-height cell's lines, a canvas's
-            // members): each draw in it tagged as it would be outside it.
-            Draw::Clip { rect, items } => {
-                let Some(path_clip) = rect_path(rect) else { return };
+            // A clip (a turned picture cut at its line, a picture cut to a shape, an exact-height
+            // cell's lines, a canvas's members): each draw in it tagged as it would be outside it.
+            Draw::Clip { .. } | Draw::Cut { .. } => {
+                let Some((path_clip, area, items)) = clipping(d) else { return };
                 s.push_clip_path(&path_clip, &FillRule::NonZero);
-                let clip = TextClip::new(rect, kurbo::Affine::IDENTITY, clip);
+                let clip = TextClip::new(&area, kurbo::Affine::IDENTITY, clip);
                 for it in items {
                     self.line_item(s, it, idx, story, path, Some(&clip));
                 }

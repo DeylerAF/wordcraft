@@ -1906,7 +1906,7 @@ fn shorter(items: &[Placed], by: f32) -> Vec<Placed> {
                 // too-many-tiles fallback), so refit it to the shortened clip; tiles keep their
                 // original geometry and only drop any that no longer intersect.
                 let items = match items.as_slice() {
-                    [Placed::Image { rect: image, media, crop, story, path, off, spin: img_spin, fx }] if *image == orig => {
+                    [Placed::Image { rect: image, media, crop, story, path, off, spin: img_spin, fx, look }] if *image == orig => {
                         vec![Placed::Image {
                             rect,
                             media: media.clone(),
@@ -1916,6 +1916,7 @@ fn shorter(items: &[Placed], by: f32) -> Vec<Placed> {
                             off: *off,
                             spin: *img_spin,
                             fx: *fx,
+                            look: look.clone(),
                         }]
                     }
                     _ => items.iter().filter(|it| !matches!(it, Placed::Image { rect: image, .. } if !rect.intersects(image))).cloned().collect(),
@@ -2140,6 +2141,7 @@ fn cell_picture(pic: &wordcraft_doc::props::CellPicture, rect: Rect, story: Stor
         off: usize::MAX,
         spin: wordcraft_geom::Spin::default(),
         fx: Default::default(),
+        look: None,
     };
     let sized = w.is_finite() && h.is_finite() && w > 0.1 && h > 0.1;
     match pic.repeat {

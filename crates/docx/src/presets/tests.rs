@@ -39,6 +39,10 @@ fn package(body: &str) -> Vec<u8> {
     w.finish().unwrap()
 }
 
+fn mark_package(bytes: &[u8]) -> Option<Vec<u8>> {
+    changed_package(bytes, mark, |_| Compression::Stored)
+}
+
 fn main_part(bytes: &[u8]) -> String {
     let mut a = Archive::open(bytes, LIMITS).unwrap();
     String::from_utf8(a.read("word/document.xml", MAX_PART).unwrap().unwrap()).unwrap()

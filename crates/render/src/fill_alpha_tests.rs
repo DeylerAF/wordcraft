@@ -53,14 +53,18 @@ fn path_fill_keeps_stroke_alpha() {
     close(ink.pixel(64, 64), 0.5);
 }
 
+/// A soft edge fades the fill inwards: next to nothing is left at the outline, half of its own
+/// opacity is reached a little before the radius, and the middle keeps all of it.
 #[test]
 fn soft_edge_has_target_alpha() {
     for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse] {
-        for (radius, count) in [(3.0, 3.0), (6.0, 4.0)] {
+        for radius in [3.0, 6.0] {
             for alpha in [0.0, 0.5, 1.0] {
                 let rendered = image(soft_shape(kind, alpha, radius, ShapeEffects::default()));
                 close(rendered.pixel(64, 64), alpha);
-                close(rendered.pixel(20, 64), alpha / count);
+                let red = |depth: f32| f32::from(rendered.pixel(((4.0 + radius * depth) * 4.0) as u32, 64)[0]) / 255.0;
+                assert!(red(0.0) <= alpha * 0.05 + 0.02, "{kind:?} {radius} {alpha}: {} at the outline", red(0.0));
+                assert!(red(0.25) <= alpha / 2.0 && red(1.25) >= alpha / 2.0, "{kind:?} {radius} {alpha}: {} and {}", red(0.25), red(1.25));
                 assert_eq!(rendered.pixel(0, 64), [0, 0, 255, 255]);
             }
         }

@@ -1021,6 +1021,50 @@ fn picture_brightness_contrast_transparency() {
     assert!(!top.iter().any(|p| p[0] == 100));
 }
 
+/// A picture cut to a shape shows nothing outside it but the line around it, turned with it.
+#[test]
+fn a_picture_is_cut_to_its_shape_with_its_line_around_it() {
+    use wordcraft_doc::para::{Anchor, Float, InlineObject, Wrap};
+    use wordcraft_doc::picture_look::PictureLook;
+    let mut d = Document::from_text("");
+    let blue = image::DynamicImage::from(image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 200, 255])));
+    let media = d.add_media(wordcraft_geom::picture::encode_format(&blue, image::ImageFormat::Png).unwrap(), "png");
+    let look = PictureLook { shape: wordcraft_doc::preset::Preset::new("ellipse", &[]), ..PictureLook::bordered(wordcraft_doc::Rgb(200, 0, 0), 6.0) };
+    let look = Some(std::sync::Arc::new(look));
+    let mut p = wordcraft_doc::Paragraph::new();
+    for (x, rot) in [(100.0, 0.0), (300.0, 90.0)] {
+        let picture = InlineObject::Image {
+            media: media.clone(),
+            w: 60.0,
+            h: 40.0,
+            alt: String::new(),
+            float: Float {
+                wrap: Wrap::InFrontOfText,
+                h_rel: Anchor::Page,
+                v_rel: Anchor::Page,
+                x,
+                y: 400.0,
+                rot,
+                look: look.clone(),
+                ..Default::default()
+            },
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        };
+        p.insert_object(0, picture, &Default::default()).unwrap();
+    }
+    d.body = vec![wordcraft_doc::para_block(p)];
+    let l = layout(&d, &mut LayoutCache::new(), &LayoutOptions::default());
+    let img = render_page(&d, &l.pages[0], 1.0, &RenderOptions::default());
+    let (blue, red, paper) = ([0, 0, 200, 255], [200, 0, 0, 255], [255; 4]);
+    // The straight one covers 100..160 by 400..440; the turned one 310..350 by 390..450.
+    for (centre, line, beyond, corner) in [([130, 420], [97, 420], [92, 420], [101, 401]), ([330, 420], [330, 387], [330, 382], [348, 391])] {
+        let at = |p: [u32; 2]| img.pixel(p[0], p[1]);
+        assert_eq!([at(centre), at(line), at(beyond), at(corner)], [blue, red, paper, paper], "{centre:?}");
+    }
+}
+
 /// A letterhead's page frame (a `frame` shape in the header) is drawn as a border with a hole,
 /// not a filled box over the whole page.
 #[test]
@@ -2432,6 +2476,14 @@ fn dashed_outline_has_gaps() {
     assert!(dashed.pixel(406, 400)[1] < 80);
 }
 
+/// Word goes round a rectangle from its bottom left corner up, which is where its dashes begin.
+#[test]
+fn a_rectangle_is_drawn_from_its_bottom_left_corner_up() {
+    let path = shape_path(ShapeKind::Rectangle, kurbo::Rect::new(1.0, 2.0, 5.0, 4.0), None);
+    let points: Vec<_> = path.elements().iter().filter_map(|el| el.end_point()).map(|p| (p.x, p.y)).collect();
+    assert_eq!(points, [(1.0, 4.0), (1.0, 2.0), (5.0, 2.0), (5.0, 4.0)]);
+}
+
 /// Distinguish flat, square and round endpoints for both preset lines and connector paths.
 #[test]
 fn shape_line_caps_reach_the_screen() {
@@ -2500,8 +2552,8 @@ fn capped_dotted_lines_keep_their_gaps() {
             let l = layout(&d, &mut LayoutCache::new(), &LayoutOptions::default());
             let image = render_page(&d, &l.pages[0], 4.0, &RenderOptions::default());
             let painted = |x_pt: f32| image.pixel((x_pt * 4.0) as u32, 400)[0] < 80;
-            // Flat: dots 100–104, 108–112 pt. Square and round: the same, centred on 100 and 108.
-            let (dot, gap) = if cap == LineCap::Flat { (102.0, 106.0) } else { (100.5, 104.0) };
+            // Flat and square: dots 100–104, 108–112 pt. Round: the same, centred on 100 and 108.
+            let (dot, gap) = if cap == LineCap::Round { (100.5, 104.0) } else { (102.0, 106.0) };
             assert!(painted(dot), "{kind:?} {cap:?}: first dot");
             assert!(!painted(gap), "{kind:?} {cap:?}: the gap after it");
             assert!(painted(gap + 4.0), "{kind:?} {cap:?}: second dot");

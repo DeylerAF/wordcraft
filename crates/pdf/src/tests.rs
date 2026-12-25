@@ -1791,6 +1791,33 @@ fn decorative_pictures_are_artifacts_not_figures() {
     }
 }
 
+/// A picture cut to a shape, with a line and soft edges, is several drawings of one picture: one
+/// Figure with its alt text, or an artifact when it is marked decorative. The shape clips it.
+#[test]
+fn a_picture_with_a_look_is_one_figure_clipped_to_its_shape() {
+    use std::sync::Arc;
+    use wordcraft_doc::para::{AltText, Anchor, Float, Wrap};
+    use wordcraft_doc::picture_look::PictureLook;
+    use wordcraft_doc::{effects::ShapeEffects, preset::Preset};
+    let look = |soft: Option<f32>| {
+        let effects = ShapeEffects { soft_edge: soft, ..Default::default() };
+        Some(Arc::new(PictureLook { shape: Preset::new("ellipse", &[]), effects, ..PictureLook::bordered(wordcraft_doc::Rgb(0, 0, 200), 6.0) }))
+    };
+    let floating = Float { wrap: Wrap::InFrontOfText, h_rel: Anchor::Page, v_rel: Anchor::Page, x: 72.0, y: 200.0, ..Default::default() };
+    for (name, float) in [("inline", Float::default()), ("floating", floating.clone()), ("turned", Float { rot: 30.0, ..floating })] {
+        for soft in [None, Some(8.0)] {
+            let raw = tagged_picture_pdf(Float { look: look(soft), ..float.clone() });
+            assert_eq!(raw.matches("/Alt(A red square)").count(), 1, "{name} {soft:?}");
+            assert!(raw.contains("1 0 0 rg") && raw.contains("0 0 0.7843"), "{name} {soft:?}: the picture and its line are drawn");
+            // The ellipse is a curve that clips.
+            let clips = |s: &str| s.split("\nW").skip(1).count();
+            assert!(clips(&raw) > clips(&tagged_picture_pdf(float.clone())), "{name} {soft:?}: cut to its shape");
+            let alt = AltText { decorative: true, ..Default::default() };
+            assert!(!tagged_picture_pdf(Float { look: look(soft), alt, ..float.clone() }).contains("/Alt("), "{name} {soft:?}: decorative");
+        }
+    }
+}
+
 #[test]
 fn margin_line_numbers_are_drawn_without_entering_the_tag_tree() {
     use hayro_syntax::object::{Array, Dict, Name};
@@ -4453,6 +4480,7 @@ fn figure_tag_lookups_do_not_rescan_long_paragraphs() {
                 path: DocPath::top(0),
                 off,
                 spin: Spin::default(),
+                look: None,
             });
         }
         p.runs = vec![Run { len: p.len(), props: CharProps::default() }];
@@ -4528,6 +4556,7 @@ fn figure_tags_keep_story_paths_and_reordered_pages() {
         path,
         off,
         spin: Spin::default(),
+        look: None,
     };
     lay.pages[0].items = vec![
         placed(StoryRef::Body, DocPath::top(0), 5),

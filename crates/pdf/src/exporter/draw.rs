@@ -1,8 +1,8 @@
 use super::text::GlyphPaint;
 use super::{
     ContentTag, Draw, Exporter, Fill, FillRule, LineCap, LineJoin, LineStyle, PathBuilder, Rect, Rgb, Role, ShapeKind, Size, SpanTag, Stroke,
-    StrokeDash, Surface, Transform, append_path, fill, grown, krilla, norm, ok, paint_fill, pdf_line_cap, rect_path, rgb, shape_effects, shape_path,
-    vector_picture,
+    StrokeDash, Surface, Transform, append_path, band_path, clipping, fill, grown, krilla, norm, ok, paint_fill, pdf_line_cap, rect_path, rgb,
+    shape_effects, shape_path, vector_picture,
 };
 use wordcraft_doc::picfx::PicFx;
 
@@ -72,7 +72,9 @@ impl<'a> TextFrame<'a> {
 fn has_linked_glyphs(draw: &Draw) -> bool {
     match draw {
         Draw::Glyphs { link, .. } => link.is_some(),
-        Draw::Clip { items, .. } | Draw::Rotated { items, .. } | Draw::Turned { items, .. } => items.iter().any(has_linked_glyphs),
+        Draw::Clip { items, .. } | Draw::Cut { items, .. } | Draw::Rotated { items, .. } | Draw::Turned { items, .. } => {
+            items.iter().any(has_linked_glyphs)
+        }
         _ => false,
     }
 }
@@ -80,7 +82,7 @@ fn has_linked_glyphs(draw: &Draw) -> bool {
 pub(super) fn has_turned_link(draw: &Draw) -> bool {
     match draw {
         Draw::Turned { items, .. } => items.iter().any(has_linked_glyphs),
-        Draw::Clip { items, .. } | Draw::Rotated { items, .. } => items.iter().any(has_turned_link),
+        Draw::Clip { items, .. } | Draw::Cut { items, .. } | Draw::Rotated { items, .. } => items.iter().any(has_turned_link),
         _ => false,
     }
 }
@@ -138,7 +140,7 @@ impl Exporter<'_> {
     fn draw_in_frame(&mut self, s: &mut Surface, d: &Draw, frame: Option<TextFrame<'_>>) {
         let paragraph = frame.and_then(|frame| frame.paragraph);
         if let Some(idx) = paragraph
-            && !matches!(d, Draw::Glyphs { .. } | Draw::Clip { .. } | Draw::Turned { .. } | Draw::Rotated { .. })
+            && !matches!(d, Draw::Glyphs { .. } | Draw::Clip { .. } | Draw::Cut { .. } | Draw::Turned { .. } | Draw::Rotated { .. })
         {
             self.tagged(s, Role::Para(idx), None, |me, s| me.draw(s, d));
             return;
@@ -177,11 +179,15 @@ impl Exporter<'_> {
                 append_path(&mut pb, &wordcraft_layout::display::seg_path(segs));
                 let Some(p) = pb.finish() else { return };
                 s.set_fill(f.as_ref().map(paint_fill));
+                // Width 0 (or none) is a hairline.
+                let width = if stroke_width.is_finite() && *stroke_width > 0.0 { stroke_width.clamp(0.25, 200.0) } else { 0.75 };
                 s.set_stroke(stroke.map(|c| Stroke {
                     paint: rgb::Color::new(c.0, c.1, c.2).into(),
-                    // Width 0 (or none) is a hairline.
-                    width: if stroke_width.is_finite() && *stroke_width > 0.0 { stroke_width.clamp(0.25, 200.0) } else { 0.75 },
-                    dash: (!dash.is_empty()).then(|| StrokeDash { array: dash.clone(), offset: 0.0 }),
+                    width,
+                    dash: (!dash.is_empty()).then(|| StrokeDash {
+                        array: dash.clone(),
+                        offset: cap.dash_offset(dash, width, segs.contains(&wordcraft_doc::graphic::PathSeg::Close)),
+                    }),
                     line_cap: pdf_line_cap(*cap),
                     ..Default::default()
                 }));
@@ -230,10 +236,9 @@ impl Exporter<'_> {
                 }
                 // Soft edges: the fill fades out toward the outline (which fades with it).
                 if let (Some(rad), Some(c), true) = (fx.soft_edge, f.as_ref(), can_fill) {
-                    let rad = rad.min(rect.w.min(rect.h) / 2.0).max(0.0);
                     s.set_stroke(None);
-                    for (g, paint) in c.soft_bands(rad) {
-                        if let Some(p) = shape_path(*kind, &grown(rect, g, 0.0, 0.0), *corner) {
+                    for (band, paint) in c.soft_bands(rad, rect.w.min(rect.h)) {
+                        if let Some(p) = band_path(&band, (*kind, *corner), &grown(rect, band.grow, 0.0, 0.0)) {
                             s.set_fill(Some(paint_fill(&paint)));
                             s.draw_path(&p);
                         }
@@ -242,10 +247,11 @@ impl Exporter<'_> {
                     return;
                 }
                 s.set_fill(f.as_ref().filter(|_| can_fill).map(paint_fill));
+                let width = if stroke_width.is_finite() { stroke_width.clamp(0.25, 200.0) } else { 0.75 };
                 s.set_stroke(stroke.map(|c| Stroke {
                     paint: rgb::Color::new(c.0, c.1, c.2).into(),
-                    width: if stroke_width.is_finite() { stroke_width.clamp(0.25, 200.0) } else { 0.75 },
-                    dash: (!dash.is_empty()).then(|| StrokeDash { array: dash.clone(), offset: 0.0 }),
+                    width,
+                    dash: (!dash.is_empty()).then(|| StrokeDash { array: dash.clone(), offset: cap.dash_offset(dash, width, !kind.is_open()) }),
                     line_cap: pdf_line_cap(*cap),
                     ..Default::default()
                 }));
@@ -283,11 +289,11 @@ impl Exporter<'_> {
                 s.set_stroke(None);
             }
             Draw::Mark { .. } | Draw::MarkText { .. } => {}
-            Draw::Clip { rect, items } => {
-                let Some(path) = rect_path(rect) else { return };
+            Draw::Clip { .. } | Draw::Cut { .. } => {
+                let Some((path, area, items)) = clipping(d) else { return };
                 s.push_clip_path(&path, &FillRule::NonZero);
                 let parent = frame.unwrap_or(TextFrame::new(None, None));
-                let clip = TextClip::new(rect, parent.transform, parent.clip);
+                let clip = TextClip::new(&area, parent.transform, parent.clip);
                 let frame = self.opts.links.then_some(TextFrame { clip: Some(&clip), ..parent });
                 for it in items {
                     self.draw_in_frame(s, it, frame);

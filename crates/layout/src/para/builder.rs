@@ -448,6 +448,13 @@ impl<'a> Builder<'a> {
         self.shape_around(text, base, rc, kind_override, dir, ShapeContext::default());
     }
 
+    /// Puts `glyphs` in the middle of `more` room than they take. Returns `more`.
+    fn make_room(&mut self, glyphs: std::ops::Range<u32>, more: f32) -> f32 {
+        let glyphs = self.glyphs.get_mut(glyphs.start as usize..glyphs.end as usize).unwrap_or_default();
+        glyphs.iter_mut().for_each(|g| g.dx += more / 2.0);
+        more
+    }
+
     /// `around`: the text shown beside `text`, which its first and last letters may join.
     pub(super) fn shape_around(
         &mut self,
@@ -611,12 +618,9 @@ impl<'a> Builder<'a> {
             // line ends where Word ends it, whichever face draws a letter. That face's ligatures
             // aren't the font's own.
             let in_ea_font = key.face.zip(primary_ea).is_some_and(|(face, ea)| face == ea);
-            let widths = if key.complex || in_ea_font {
-                None
-            } else {
-                let missing = wordcraft_fonts::word::Resolved { substituted: requested_missing, ..resolved };
-                wordcraft_fonts::word::missing_widths(&rc.font, rc.bold, rc.italic, &missing)
-            };
+            let as_missing = wordcraft_fonts::word::Resolved { substituted: requested_missing, ..resolved };
+            let own_font = (!key.complex && !in_ea_font).then_some(&as_missing);
+            let widths = own_font.and_then(|r| wordcraft_fonts::word::missing_widths(&rc.font, rc.bold, rc.italic, r));
             // Khmer shaping builds its syllables (pre-base vowels, stacked signs) in `liga` and
             // `clig`, so a run's ligature setting never reaches Khmer text: Word ignores it there.
             let ligatures = widths.map(|_| Default::default()).or(rc.ligatures).filter(|_| !shape_text.chars().any(is_khmer));
@@ -670,17 +674,12 @@ impl<'a> Builder<'a> {
                 }
                 let g1 = self.glyphs.len() as u32;
                 let s = shape_text.get(gs..ge).unwrap_or("");
-                if let Some(width) = widths.and_then(|w| width_of_cluster(w, s.chars().map(&map))) {
-                    // The glyph stands in the middle of the room its letter has; what kerning
-                    // added stays.
+                adv += widths.and_then(|w| width_of_cluster(w, s.chars().map(&map))).map_or(0.0, |width| {
+                    // What kerning added stays.
                     let gm = unscaled.get_or_insert_with(|| st.face.unscaled_metrics());
                     let drawn: f32 = shaped.get(gi0..gi).unwrap_or_default().iter().map(|g| gm.advance(g.gid) as f32).sum();
-                    let more = (width * st.size - drawn * k) * hscale;
-                    for g in self.glyphs.get_mut(g0 as usize..g1 as usize).unwrap_or_default() {
-                        g.dx += more / 2.0;
-                    }
-                    adv += more;
-                }
+                    self.make_room(g0..g1, (width * st.size - drawn * k) * hscale)
+                });
                 let ch = s.chars().next().unwrap_or(' ');
                 let kind = kind_override.unwrap_or(if ch == ' ' || ch == '\u{3000}' {
                     ClKind::Space

@@ -46,6 +46,22 @@ impl LineCap {
     pub fn is_flat(&self) -> bool {
         *self == Self::Flat
     }
+
+    /// How far into the dashes and gaps of `pattern` a line `width` wide begins, for painters that
+    /// add its caps past the ends of each dash. Measured in Word: the first dash, its cap included,
+    /// begins with the line. A round cap sticks out before the start of an open line, and on an
+    /// outline that is `closed` the first dash begins half a width further on.
+    pub fn dash_offset(self, pattern: &[f32], width: f32, closed: bool) -> f32 {
+        let lead = match self {
+            Self::Flat => return 0.0,
+            Self::Square => width / 2.0,
+            Self::Round if closed => width,
+            Self::Round => return 0.0,
+        };
+        let period: f32 = pattern.iter().sum();
+        let offset = period - lead;
+        if offset.is_finite() { offset.max(0.0) } else { 0.0 }
+    }
 }
 
 /// An arrowhead's width across its line or length along it (ST_LineEndWidth and
@@ -97,8 +113,7 @@ impl ArrowSize {
     }
 }
 
-/// The kind of an arrowhead (ST_LineEndType, ECMA-376 §20.1.10.33), kept for saving; every kind
-/// is drawn as a triangle.
+/// The kind of an arrowhead (ST_LineEndType, ECMA-376 §20.1.10.33).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ArrowKind {
@@ -508,6 +523,23 @@ mod tests {
             let extra = ShapeExtra { cap, ..Default::default() };
             assert_eq!(serde_json::from_value::<ShapeExtra>(serde_json::to_value(&extra).unwrap()).unwrap(), extra);
         }
+    }
+
+    /// The first dash with its caps begins with the line. Round ones stick out before the start of
+    /// an open line, and begin half a width later on a closed outline.
+    #[test]
+    fn dashes_begin_with_their_caps() {
+        let begins = |cap: LineCap, closed: bool| {
+            let pattern = crate::line_dash::LineDash::Dash.pattern_with_cap(4.0, cap);
+            let period: f32 = pattern.iter().sum();
+            let reach = if cap.is_flat() { 0.0 } else { 2.0 };
+            // Where the first dash begins, less what its cap adds before it.
+            (period - cap.dash_offset(&pattern, 4.0, closed)) % period - reach
+        };
+        assert_eq!([LineCap::Flat, LineCap::Square, LineCap::Round].map(|cap| begins(cap, true)), [0.0, 0.0, 2.0]);
+        assert_eq!([LineCap::Flat, LineCap::Square, LineCap::Round].map(|cap| begins(cap, false)), [0.0, 0.0, -2.0]);
+        assert_eq!(LineCap::Round.dash_offset(&[], 4.0, true), 0.0, "a whole line");
+        assert_eq!(LineCap::Round.dash_offset(&[1.0, 1.0], f32::NAN, true), 0.0);
     }
 
     fn shape(kind: ShapeKind, w: f32, h: f32, extra: ShapeExtra) -> InlineObject {

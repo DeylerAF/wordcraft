@@ -461,7 +461,7 @@ fn picture_border_uses_picked_pictures_even_when_a_shape_is_primary() {
             all_objects(s)
                 .into_iter()
                 .filter_map(|(_, o)| match o {
-                    InlineObject::Image { media, .. } => Some(s.picture_looks.get(&media).is_some_and(|l| l.border.is_some())),
+                    InlineObject::Image { float, .. } => Some(float.look.is_some_and(|l| l.line.is_some())),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -506,9 +506,11 @@ fn picture_border_uses_pictures_in_a_text_range_in_either_order() {
         assert!(s.also_selected.is_empty());
         assert!(object_selection(&s).is_none(), "this selects ordinary text as well as the object anchors");
         let shape = |s: &Session| all_objects(s).into_iter().find(|(_, o)| matches!(o, InlineObject::Shape { .. })).map(|(_, o)| o).unwrap();
-        let media =
-            |s: &Session| all_objects(s).into_iter().find_map(|(_, o)| if let InlineObject::Image { media, .. } = o { Some(media) } else { None });
-        let before = (shape(&s), media(&s), s.undo_depth());
+        let bordered = |s: &Session| {
+            let line = |o: InlineObject| if let InlineObject::Image { float, .. } = o { Some(float.look.is_some()) } else { None };
+            all_objects(s).into_iter().find_map(|(_, o)| line(o))
+        };
+        let before = (shape(&s), bordered(&s), s.undo_depth());
         if !picture_first {
             assert!(matches!(s.run("picture.crop", &json!({"left": 0.1})), Err(CmdError::Disabled(_))));
         }
@@ -516,13 +518,12 @@ fn picture_border_uses_pictures_in_a_text_range_in_either_order() {
         assert_eq!(s.sel, selection);
         assert!(s.also_selected.is_empty());
         assert_eq!(shape(&s), before.0);
-        if let Some(original) = &before.1 {
+        if before.1.is_some() {
             result.unwrap();
-            let image = media(&s).unwrap();
-            assert!(s.picture_looks.get(&image).is_some_and(|l| l.border.is_some()));
+            assert_eq!(bordered(&s), Some(true));
             assert_eq!(s.undo_depth(), before.2 + 1);
             s.run("edit.undo", &json!({})).unwrap();
-            assert_eq!(media(&s).as_ref(), Some(original));
+            assert_eq!(bordered(&s), Some(false));
             assert_eq!(shape(&s), before.0);
             assert_eq!(s.sel, selection);
         } else {
@@ -541,17 +542,17 @@ fn picture_border_applies_to_every_selected_picture() {
     s.run("insert.picture", &json!({"data": data})).unwrap();
     s.run("select.addObject", &json!({"index": 0})).unwrap();
     s.run("select.addObject", &json!({"index": 1})).unwrap();
-    let media = |s: &Session| {
+    let bordered = |s: &Session| {
         all_objects(s)
             .into_iter()
-            .map(|(_, o)| matches!(o, InlineObject::Image { media, .. } if s.picture_looks.get(&media).is_some_and(|l| l.border.is_some())))
+            .map(|(_, o)| matches!(o, InlineObject::Image { float, .. } if float.look.as_ref().is_some_and(|l| l.line.is_some())))
             .collect::<Vec<_>>()
     };
-    assert_eq!(media(&s), [false, false]);
+    assert_eq!(bordered(&s), [false, false]);
     s.run("picture.border", &json!({"width": 3})).unwrap();
-    assert_eq!(media(&s), [true, true]);
+    assert_eq!(bordered(&s), [true, true]);
     s.run("edit.undo", &json!({})).unwrap();
-    assert_eq!(media(&s), [false, false]);
+    assert_eq!(bordered(&s), [false, false]);
 }
 
 /// #2019: Insert › Shapes adds each new shape beside the selected one, as Word draws it, so
@@ -615,41 +616,12 @@ fn picture_edits_refuse_an_over_budget_header_before_decoding() {
         ("picture.corrections", json!({"brightness": 10})),
         ("picture.color", json!({"mode": "sepia"})),
         ("picture.removeBackground", json!({})),
-        ("picture.style", json!({"style": "shadow"})),
+        ("picture.effects", json!({"effect": "invert"})),
     ] {
         let e = s.run(id, &v).unwrap_err().to_string();
         assert!(e.contains("too large to edit"), "{id}: {e}");
     }
     assert_eq!(s.doc.media.len(), media, "nothing was added");
-}
-
-/// The Shadow style before #3647: the rectangle blurred with `image`'s Gaussian.
-fn blurred_shadow(img: &image::DynamicImage) -> image::RgbaImage {
-    let (w, h) = (img.width(), img.height());
-    let off = (w.max(h) / 40).max(4);
-    let mut out = image::RgbaImage::from_pixel(w + off * 2, h + off * 2, image::Rgba([0, 0, 0, 0]));
-    let shadow = image::RgbaImage::from_pixel(w, h, image::Rgba([0, 0, 0, 90]));
-    let mut padded = image::RgbaImage::from_pixel(w + off * 2, h + off * 2, image::Rgba([0, 0, 0, 0]));
-    image::imageops::overlay(&mut padded, &shadow, (off + off / 2) as i64, (off + off / 2) as i64);
-    let blurred = image::DynamicImage::ImageRgba8(padded).blur(off as f32 / 2.0).to_rgba8();
-    image::imageops::overlay(&mut out, &blurred, 0, 0);
-    image::imageops::overlay(&mut out, &img.to_rgba8(), 0, 0);
-    out
-}
-
-/// #3647: the shadow drawn from two profiles looks like the blur it replaces.
-#[test]
-fn the_shadow_style_matches_the_blur_it_replaces() {
-    for (w, h) in [(80, 40), (400, 220), (37, 300)] {
-        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(w, h, |x, y| {
-            image::Rgba([(x * 7) as u8, (y * 5) as u8, 90, if (x + y) % 3 == 0 { 255 } else { 120 }])
-        }));
-        let new = picture_style(img.clone(), "shadow", None).unwrap().to_rgba8();
-        let old = blurred_shadow(&img);
-        assert_eq!(new.dimensions(), old.dimensions());
-        let worst = new.pixels().zip(old.pixels()).flat_map(|(a, b)| a.0.into_iter().zip(b.0).map(|(a, b)| a.abs_diff(b))).max();
-        assert!(worst.is_some_and(|d| d <= 2), "{w} x {h}: {worst:?}");
-    }
 }
 
 /// #3647: Remove Background fills a span at a time, so its stack stays near the border's seeds
@@ -673,124 +645,41 @@ fn remove_background_keeps_a_small_stack() {
     assert_eq!(clear_background(&mut image::RgbaImage::new(0, 0), 30.0), 0);
 }
 
-/// #3611: a style or border is drawn only when the picture it makes can still be drawn. On a
-/// 1 × 2,000,000 picture Thick Frame asked for about 1.8 TB and aborted the process.
+/// The line and the style of a picture are drawn around it, not on it: its pixels stay as they
+/// are, whatever its size (#3611) and however clear it is (#6444). Lines and text keep clear of
+/// what stands out from it.
 #[test]
-fn picture_styles_and_borders_check_the_size_they_draw() {
-    let thin =
-        wordcraft_geom::picture::encode_format(&image::DynamicImage::from(image::GrayImage::new(1, 2_000_000).clone()), image::ImageFormat::Png)
-            .unwrap();
+fn a_border_or_a_style_leaves_the_pixels_alone() {
+    let data = super::super::insert::base64_encode(&header_only_png(20_000, 20_000));
     let mut s = Session::new(wordcraft_doc::Document::new());
-    s.run("insert.picture", &json!({"data": super::super::insert::base64_encode(&thin)})).unwrap();
+    s.run("insert.picture", &json!({"data": data})).unwrap();
+    let state = |s: &Session| match selected(s) {
+        Some((_, InlineObject::Image { media, w, h, float, .. })) => ((media, w, h), float),
+        o => panic!("a picture: {o:?}"),
+    };
+    let (picture, _) = state(&s);
     let media = s.doc.media.len();
-    for (id, v) in [
-        ("picture.style", json!({"style": "thickFrame"})),
-        ("picture.style", json!({"style": "shadow"})),
-        ("picture.style", json!({})),
-        ("picture.border", json!({"width": 200})),
-    ] {
-        let e = s.run(id, &v).unwrap_err().to_string();
-        assert!(e.contains("too large to edit"), "{id} {v}: {e}");
-    }
-    assert_eq!(s.doc.media.len(), media, "nothing was drawn");
-    assert_eq!(grown(u32::MAX, 1, 1), None);
-}
-
-/// #6444: a border or a frame style goes around a picture with a transparent background and does
-/// not fill it. The clear pixels stay clear.
-#[test]
-fn picture_borders_and_frames_keep_a_transparent_background() {
-    // A 20 x 10 cutout: an opaque red block in the middle of clear pixels.
-    let cutout = image::RgbaImage::from_fn(20, 10, |x, y| {
-        if (8..12).contains(&x) && (3..7).contains(&y) { image::Rgba([200, 30, 30, 255]) } else { image::Rgba([0, 0, 0, 0]) }
-    });
-    let mut data = Vec::new();
-    image::DynamicImage::ImageRgba8(cutout).write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png).unwrap();
-    let drawn = |id: &str, v: Value| {
-        let mut s = Session::new(wordcraft_doc::Document::new());
-        s.run("insert.picture", &json!({"data": super::super::insert::base64_encode(&data)})).unwrap();
-        s.run(id, &v).unwrap();
-        let (_, o) = selected(&s).unwrap();
-        let InlineObject::Image { media, .. } = o else { panic!("a picture") };
-        image::load_from_memory(&s.doc.media.get(&media).cloned().unwrap()).unwrap().to_rgba8()
-    };
-    // The border is black by default, which is what filled the background.
-    let out = drawn("picture.border", json!({"width": 4}));
-    assert_eq!(out.dimensions(), (28, 18));
-    assert_eq!(out.get_pixel(0, 0).0, [0, 0, 0, 255], "the border");
-    assert_eq!(out.get_pixel(4, 4).0[3], 0, "the clear corner inside the border");
-    assert_eq!(out.get_pixel(13, 8).0, [200, 30, 30, 255], "the picture");
-    for style in ["simpleFrame", "thickFrame"] {
-        let out = drawn("picture.style", json!({"style": style}));
-        let (w, h) = out.dimensions();
-        assert_eq!(out.get_pixel(0, 0).0[3], 255, "{style}: the frame");
-        // The cutout sits in the middle with the frame around it: its corner is still clear.
-        let (bx, by) = ((w - 20) / 2, (h - 10) / 2);
-        assert_eq!(out.get_pixel(bx, by).0[3], 0, "{style}: the clear corner inside the frame");
-        assert_eq!(out.get_pixel(bx + 9, by + 4).0, [200, 30, 30, 255], "{style}: the picture");
-    }
-}
-
-/// #6444: a border on a styled picture still fills what the style cut away or added around the
-/// picture, so no gap opens between the two. Only the picture's own clear pixels stay as they are.
-#[test]
-fn a_picture_border_fills_what_the_style_leaves_clear() {
-    // A 40 x 30 red picture, whole or with a clear hole in the middle.
-    let red = |holed: bool| {
-        let img = image::RgbaImage::from_fn(40, 30, |x, y| {
-            if holed && (16..24).contains(&x) && (11..19).contains(&y) { image::Rgba([0, 0, 0, 0]) } else { image::Rgba([200, 30, 30, 255]) }
-        });
-        let mut data = Vec::new();
-        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png).unwrap();
-        data
-    };
-    let drawn = |data: &[u8], style: &str, border: bool| {
-        let mut s = Session::new(wordcraft_doc::Document::new());
-        s.run("insert.picture", &json!({"data": super::super::insert::base64_encode(data)})).unwrap();
+    for style in wordcraft_doc::picture_look::STYLES {
         s.run("picture.style", &json!({"style": style})).unwrap();
-        if border {
-            s.run("picture.border", &json!({"color": "2060C0", "width": 4})).unwrap();
-        }
-        let (_, o) = selected(&s).unwrap();
-        let InlineObject::Image { media, .. } = o else { panic!("a picture") };
-        image::load_from_memory(&s.doc.media.get(&media).cloned().unwrap()).unwrap().to_rgba8()
-    };
-    for style in ["rounded", "softEdge", "shadow"] {
-        let out = drawn(&red(false), style, true);
-        // An opaque picture is drawn as it was when the border was blended under all of it, give
-        // or take rounding.
-        let alone = drawn(&red(false), style, false);
-        let mut blended = image::RgbaImage::from_pixel(alone.width() + 8, alone.height() + 8, image::Rgba([0x20, 0x60, 0xC0, 255]));
-        image::imageops::overlay(&mut blended, &alone, 4, 4);
-        assert_eq!(out.dimensions(), blended.dimensions());
-        let worst = out.pixels().zip(blended.pixels()).flat_map(|(a, b)| a.0.into_iter().zip(b.0).map(|(a, b)| a.abs_diff(b))).max();
-        assert!(worst.is_some_and(|d| d <= 2), "{style}: {worst:?} from the blended border");
-        let clear = out.enumerate_pixels().find(|(_, _, p)| p.0[3] != 255).map(|(x, y, p)| (x, y, p.0[3]));
-        assert_eq!(clear, None, "{style}: a pixel that isn't opaque, between the border and the picture");
-        assert_eq!(out.get_pixel(24, 19).0, [200, 30, 30, 255], "{style}: the picture");
-        // The hole is the picture's own: the border leaves it as the style alone draws it.
-        let (alone, bordered) = (drawn(&red(true), style, false), drawn(&red(true), style, true));
-        assert_eq!(bordered.dimensions(), out.dimensions());
-        assert_eq!(bordered.get_pixel(24, 19), alone.get_pixel(20, 15), "{style}: the hole in the picture");
-        assert!(alone.get_pixel(20, 15).0[3] < 255, "{style}: the hole is not filled");
+        let (now, float) = state(&s);
+        let look = float.look.unwrap();
+        assert_eq!((now, look.style()), (picture.clone(), Some(style)));
+        assert_eq!(float.effect, look.reach(), "{style}");
     }
-    // Rounded cuts the corner away whole, so the border's colour is all there is there.
-    assert_eq!(drawn(&red(false), "rounded", true).get_pixel(4, 4).0, [0x20, 0x60, 0xC0, 255]);
-    // A picture clear at its edges and corners stays clear there: the style has nothing to remove.
-    let cutout = {
-        let img = image::RgbaImage::from_fn(40, 30, |x, y| {
-            if (10..30).contains(&x) && (8..22).contains(&y) { image::Rgba([200, 30, 30, 255]) } else { image::Rgba([0, 0, 0, 0]) }
-        });
-        let mut data = Vec::new();
-        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::Png).unwrap();
-        data
-    };
-    for style in ["rounded", "softEdge"] {
-        let out = drawn(&cutout, style, true);
-        let (w, h) = out.dimensions();
-        for (x, y) in [(4, 4), (w - 5, 4), (4, h - 5), (w - 5, h - 5), (4 + 2, 4 + 15)] {
-            assert_eq!(out.get_pixel(x, y).0[3], 0, "{style}: the clear pixel at {x},{y}");
-        }
+    s.run("picture.border", &json!({"color": "2060C0", "width": 3})).unwrap();
+    let (now, float) = state(&s);
+    let look = float.look.unwrap();
+    assert_eq!((now, look.style(), look.drawn_line()), (picture.clone(), Some("shadow"), Some((Rgb(0x20, 0x60, 0xC0), 3.0))));
+    assert!(float.effect.iter().all(|side| *side >= 3.0));
+    assert_eq!(s.doc.media.len(), media, "nothing was drawn");
+    // The width alone, then the colour alone.
+    s.run("picture.border", &json!({"width": 1.5})).unwrap();
+    s.run("picture.border", &json!({"color": "FF0000"})).unwrap();
+    assert_eq!(state(&s).1.look.unwrap().drawn_line(), Some((Rgb(255, 0, 0), 1.5)));
+    s.run("picture.style", &json!({"style": "none"})).unwrap();
+    assert_eq!((state(&s).1.look, state(&s).1.effect), (None, [0.0; 4]));
+    for (id, v) in [("picture.style", json!({"style": "sparkly"})), ("picture.border", json!({"color": "bright"}))] {
+        assert!(matches!(s.run(id, &v), Err(CmdError::Params(_))), "{id} {v}");
     }
 }
 
@@ -992,17 +881,18 @@ fn picture_styles_borders_and_effects_replace_the_last_one() {
         s.run("insert.picture", &json!({"data": super::super::insert::base64_encode(&png(80, 40))})).unwrap();
         s
     };
-    let bitmap = |s: &Session| {
+    let shown = |s: &Session| {
         let (_, o) = selected(s).unwrap();
-        let InlineObject::Image { media, .. } = o else { panic!("a picture") };
-        wordcraft_geom::picture::decode_memory(&s.doc.media.get(&media).cloned().unwrap()).unwrap().to_rgba8()
+        let InlineObject::Image { media, float, .. } = o else { panic!("a picture") };
+        let pixels = wordcraft_geom::picture::decode_memory(&s.doc.media.get(&media).cloned().unwrap()).unwrap().to_rgba8();
+        (pixels, float.look)
     };
     let after = |cmds: &[(&str, Value)]| {
         let mut s = picture();
         for (id, v) in cmds {
             s.run(id, v).unwrap();
         }
-        bitmap(&s)
+        shown(&s)
     };
     let (thick, simple) = (json!({"style": "thickFrame"}), json!({"style": "simpleFrame"}));
     assert_eq!(after(&[("picture.style", thick.clone()), ("picture.style", simple.clone())]), after(&[("picture.style", simple.clone())]));
@@ -1021,23 +911,22 @@ fn picture_styles_borders_and_effects_replace_the_last_one() {
         after(&[("picture.effects", json!({"effect": "invert"})), ("picture.effects", json!({"effect": "posterize"}))]),
         after(&[("picture.effects", json!({"effect": "posterize"}))])
     );
-    assert_eq!(after(&[("picture.effects", json!({"effect": "invert"})), ("picture.effects", json!({"effect": "none"}))]), bitmap(&picture()));
+    assert_eq!(after(&[("picture.effects", json!({"effect": "invert"})), ("picture.effects", json!({"effect": "none"}))]), shown(&picture()));
     let fifty_then_ten = after(&[("picture.transparency", json!({"percent": 50})), ("picture.transparency", json!({"percent": 10}))]);
-    assert!(fifty_then_ten.pixels().all(|p| p.0[3] == 229), "255 * 0.9");
+    assert!(fifty_then_ten.0.pixels().all(|p| p.0[3] == 229), "255 * 0.9");
 
     // Undo then a new edit reusing the drawn bitmap's media key starts from what is there.
     let mut s = picture();
-    s.run("picture.style", &thick).unwrap();
+    s.run("picture.color", &json!({"mode": "grayscale"})).unwrap();
     s.run("edit.undo", &json!({})).unwrap();
     s.run("picture.effects", &json!({"effect": "invert"})).unwrap();
-    s.run("picture.border", &json!({"width": 2})).unwrap();
-    let (w, h) = bitmap(&s).dimensions();
-    assert_eq!((w, h), (84, 44), "the effect and a 2 px border, no thick frame from before the undo");
+    s.run("picture.transparency", &json!({"percent": 0})).unwrap();
+    assert_eq!(shown(&s), after(&[("picture.effects", json!({"effect": "invert"}))]), "the effect, and no grey from before the undo");
 }
 
 /// What is done to a picture adds up: its light, colours and transparency stay when another of
 /// them, an effect, a style or a border is set, whatever comes first, and each is read back from
-/// `picture_look`. Taking one away leaves the others.
+/// `picture_look` and the picture's own look. Taking one away leaves the others.
 #[test]
 fn changes_of_a_picture_add_up() {
     let picture = || {
@@ -1047,9 +936,9 @@ fn changes_of_a_picture_add_up() {
     };
     let shown = |s: &Session| {
         let (_, o) = selected(s).unwrap();
-        let InlineObject::Image { media, .. } = o else { panic!("a picture") };
+        let InlineObject::Image { media, float, .. } = o else { panic!("a picture") };
         let bytes = s.doc.media.get(&media).cloned().unwrap();
-        (picture_look(s, &media), wordcraft_geom::picture::decode_memory(&bytes).unwrap().to_rgba8())
+        (picture_look(s, &media), (wordcraft_geom::picture::decode_memory(&bytes).unwrap().to_rgba8(), float.look))
     };
     let after = |cmds: &[(&str, Value)]| {
         let mut s = picture();
@@ -1064,13 +953,14 @@ fn changes_of_a_picture_add_up() {
     let effect = ("picture.effects", json!({"effect": "invert"}));
     let style = ("picture.style", json!({"style": "thickFrame"}));
     let border = ("picture.border", json!({"color": "00FF00", "width": 3}));
+    // (A style takes the border there is, so here it comes first.)
     let one = shown(&after(&[light.clone(), color.clone(), clear.clone(), effect.clone(), style.clone(), border.clone()]));
     let other = shown(&after(&[style.clone(), border.clone(), clear.clone(), effect.clone(), color.clone(), light.clone()]));
     assert!(one.1 == other.1, "the same picture whatever came first");
-    let look = one.0;
+    let (look, (_, around)) = one;
     assert_eq!(look.light, PictureLight { brightness: 20.0, contrast: 10.0, sharpen: 0.0 });
     assert_eq!((look.color.as_ref().map(|(m, _)| m.as_str()), look.transparency), (Some("sepia"), 40.0));
-    assert_eq!((look.effect.as_deref(), look.style.as_deref(), look.border.map(|b| b.1)), (Some("invert"), Some("thickFrame"), Some(3)));
+    assert_eq!((look.effect.as_deref(), around.unwrap().drawn_line()), (Some("invert"), Some((Rgb(0, 255, 0), 3.0))));
     assert!(!look.is_plain());
 
     // Each goes on its own; with all of them gone the picture is the one there was.
@@ -1095,7 +985,7 @@ fn changes_of_a_picture_add_up() {
     let mut twin = picture();
     twin.run("picture.removeBackground", &json!({"tolerance": 20})).unwrap();
     twin.run(light.0, &light.1).unwrap();
-    assert!(bitmap == shown(&twin).1 && bitmap.pixels().any(|p| p.0[3] == 0), "the background is gone and the light stays");
+    assert!(bitmap == shown(&twin).1 && bitmap.0.pixels().any(|p| p.0[3] == 0), "the background is gone and the light stays");
     s.run("picture.reset", &json!({})).unwrap();
     assert!(shown(&s).1 == plain.1, "Reset Picture finds the first one");
 }
@@ -1360,6 +1250,47 @@ fn group_moves_as_one_and_ungroups() {
     // Undo goes back step by step.
     s.run("edit.undo", &json!({})).unwrap();
     assert_eq!(all_objects(&s).len(), 2);
+}
+
+/// The line around a picture is the picture's own: grouping, ungrouping and a drawing canvas
+/// leave it on the picture and give none to the group. Resetting the picture takes it away.
+#[test]
+fn a_pictures_line_goes_with_it_into_a_group_and_out() {
+    use wordcraft_doc::picture_look::PictureLook;
+    let look = std::sync::Arc::new(PictureLook::bordered(Rgb(200, 0, 0), 6.0));
+    let looks = |s: &Session| -> Vec<(bool, bool)> {
+        let of = |o: &InlineObject| {
+            let own = o.frame().is_some_and(|(_, _, f)| f.look.is_some());
+            let members = if let InlineObject::Group { children, .. } = o {
+                children.iter().filter(|c| c.obj.frame().is_some_and(|(_, _, f)| f.look.is_some())).count()
+            } else {
+                0
+            };
+            (own, members == 1)
+        };
+        all_objects(s).iter().map(|(_, o)| of(o)).collect()
+    };
+    let data = super::super::insert::base64_encode(&png(20, 10));
+    let mut s = Session::new(wordcraft_doc::Document::from_text("one\ntwo"));
+    s.run("insert.picture", &json!({"data": data, "width": 100})).unwrap();
+    super::select::with_float(&mut s, |f| f.look = Some(look.clone())).unwrap();
+    s.run("arrange.wrap", &json!({"wrap": "square"})).unwrap();
+    s.run("select.collapse", &json!({"end": true})).unwrap();
+    s.run("insert.shape", &json!({"kind": "ellipse", "width": 60, "height": 40})).unwrap();
+    s.run("arrange.wrap", &json!({"wrap": "square"})).unwrap();
+    pick_objects(&mut s, &[0, 1]);
+    s.run("arrange.group", &json!({})).unwrap();
+    assert_eq!(looks(&s), [(false, true)], "on the member, not on the group");
+    s.run("arrange.ungroup", &json!({})).unwrap();
+    let mut apart = looks(&s);
+    apart.sort_unstable();
+    assert_eq!(apart, [(false, false), (true, false)]);
+
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    s.run("insert.picture", &json!({"data": data, "width": 100})).unwrap();
+    super::select::with_float(&mut s, |f| f.look = Some(look.clone())).unwrap();
+    s.run("picture.reset", &json!({})).unwrap();
+    assert_eq!(looks(&s), [(false, false)]);
 }
 
 /// Select the objects at `at` in the list of all objects (the first as the selection, the rest added).
@@ -2799,7 +2730,7 @@ fn picture_format_commands_stay_enabled_when_shape_is_selected_first() {
     s.run("picture.border", &json!({"color": "FF0000", "width": 3})).unwrap();
     assert!(matches!(
         &all_objects(&s)[1].1,
-        InlineObject::Image { media, .. } if s.picture_looks.get(media).is_some_and(|l| l.border.is_some())
+        InlineObject::Image { float, .. } if float.look.as_ref().is_some_and(|l| l.line.is_some())
     ));
 
     // Shape clicked first, then two pictures added.
@@ -2808,7 +2739,7 @@ fn picture_format_commands_stay_enabled_when_shape_is_selected_first() {
     let objs = all_objects(&s);
     for idx in [1, 2] {
         assert!(
-            matches!(&objs[idx].1, InlineObject::Image { media, .. } if s.picture_looks.get(media).is_some_and(|l| l.style.as_deref() == Some("rounded"))),
+            matches!(&objs[idx].1, InlineObject::Image { float, .. } if float.look.as_ref().is_some_and(|l| l.style() == Some("rounded"))),
             "picture {idx} should get rounded style"
         );
     }

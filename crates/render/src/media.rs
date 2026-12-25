@@ -1176,6 +1176,12 @@ fn wanted(doc: &Document, it: &Draw, view: Affine, visible: &kurbo::Rect, jobs: 
                 wanted(doc, it, view, &local, jobs, seen);
             }
         }
+        Draw::Cut { segs, items } => {
+            let Some(local) = super::cut_area(&wordcraft_layout::display::seg_path(segs), visible) else { return };
+            for it in items {
+                wanted(doc, it, view, &local, jobs, seen);
+            }
+        }
         Draw::Turned { x, y, turn, items } => {
             let m = Affine::new(Draw::turn_matrix(*turn, *x, *y).map(f64::from));
             let local = m.inverse().transform_rect_bbox(*visible);

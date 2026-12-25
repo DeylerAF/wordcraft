@@ -6,6 +6,8 @@
 //! Without one, an outline is derived: a shape's geometry, flattened; a picture's opaque pixels
 //! (see [`alpha_outline`]); anything else its rectangle.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::para::ShapeKind;
@@ -151,6 +153,58 @@ pub fn alpha_outline(gw: usize, gh: usize, opaque: impl Fn(usize, usize) -> bool
     (hull.len() >= 3).then(|| hull.into_iter().map(|(x, y)| (x as f32 / gw as f32, y as f32 / gh as f32)).collect())
 }
 
+/// The edges of a picture's opaque pixels, in unit coordinates, on the grid of [`alpha_outline`]:
+/// clockwise around each patch of opaque cells, the other way around the holes in it, steps from
+/// cell to cell drawn as slants. `None` when every cell is opaque (or none is).
+pub fn alpha_edges(gw: usize, gh: usize, opaque: impl Fn(usize, usize) -> bool) -> Option<Vec<Vec<(f32, f32)>>> {
+    let (gw, gh) = (gw.clamp(1, 1024), gh.clamp(1, 1024));
+    let cells: Vec<bool> = (0..gh).flat_map(|y| (0..gw).map(move |x| (x, y))).map(|(x, y)| opaque(x, y)).collect();
+    if cells.iter().all(|c| *c) {
+        return None;
+    }
+    let at = |x: usize, y: usize| x < gw && y < gh && cells.get(y * gw + x).copied().unwrap_or(false);
+    // The sides between an opaque cell and one that isn't, each from the corner it starts at with
+    // the opaque cell on its right.
+    let mut sides: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    for (x, y) in (0..gh).flat_map(|y| (0..gw).map(move |x| (x, y))).filter(|(x, y)| at(*x, *y)) {
+        let mut side = |bare: bool, from, to| {
+            if bare {
+                sides.entry(from).or_default().push(to);
+            }
+        };
+        side(y == 0 || !at(x, y - 1), (x, y), (x + 1, y));
+        side(!at(x + 1, y), (x + 1, y), (x + 1, y + 1));
+        side(!at(x, y + 1), (x + 1, y + 1), (x, y + 1));
+        side(x == 0 || !at(x - 1, y), (x, y + 1), (x, y));
+    }
+    let mut out = Vec::new();
+    while let Some((&start, _)) = sides.first_key_value() {
+        let (mut here, mut middles) = (start, Vec::new());
+        while let Some(to) = sides.get_mut(&here).and_then(Vec::pop) {
+            if sides.get(&here).is_some_and(Vec::is_empty) {
+                sides.remove(&here);
+            }
+            // The middle of each side, so that a stair of cells is one slanted line.
+            middles.push((here.0 + to.0, here.1 + to.1));
+            here = to;
+        }
+        out.push(without_midway_points(&middles).into_iter().map(|(x, y)| (x as f32 / (2 * gw) as f32, y as f32 / (2 * gh) as f32)).collect());
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The closed outline through `points` without those on the way from one neighbour to the other.
+fn without_midway_points(points: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let n = points.len();
+    let step = |a: (usize, usize), b: (usize, usize)| (b.0 as i64 - a.0 as i64, b.1 as i64 - a.1 as i64);
+    let turns = |i: &usize| {
+        let (before, here, after) = (points[(i + n - 1) % n], points[*i], points[(i + 1) % n]);
+        let (a, b) = (step(before, here), step(here, after));
+        a.0 * b.1 != a.1 * b.0
+    };
+    (0..n).filter(turns).map(|i| points[i]).collect()
+}
+
 /// What encloses `pts` (unit coordinates), in at most [`MAX_DERIVED_POINTS`] points; `None` when
 /// they have no area.
 pub(crate) fn hull(pts: impl Iterator<Item = (f32, f32)>) -> Option<Vec<(f32, f32)>> {
@@ -259,6 +313,27 @@ mod tests {
         let corner_pt = |corner| shape_outline(ShapeKind::RoundedRectangle, 100.0, 50.0, corner).unwrap()[6];
         assert!(corner_pt(Some(0)).0 > 0.999 && corner_pt(Some(0)).1 > 0.999, "{:?}", corner_pt(Some(0)));
         assert!((corner_pt(None).0 - 0.916_67).abs() < 0.0001, "{:?}", corner_pt(None));
+    }
+
+    #[test]
+    fn alpha_edges_go_round_every_patch_and_its_holes() {
+        let area = |points: &[(f32, f32)]| {
+            let next = points.iter().cycle().skip(1);
+            points.iter().zip(next).map(|(a, b)| (a.0 * b.1 - b.0 * a.1) / 2.0).sum::<f32>()
+        };
+        // A square ring eight cells wide with a hole of four, and one cell on its own.
+        let ring = |x: usize, y: usize| x < 8 && y < 8 && !((2..6).contains(&x) && (2..6).contains(&y));
+        let edges = alpha_edges(20, 10, |x, y| ring(x, y) || (x, y) == (15, 5)).unwrap();
+        let mut areas: Vec<f32> = edges.iter().map(|points| area(points) * 200.0).collect();
+        areas.sort_by(f32::total_cmp);
+        // Around the hole the other way, the corners cut across half a cell.
+        assert!(areas.len() == 3 && (areas[0] + 16.0).abs() < 1.0 && areas[1] > 0.4 && (areas[2] - 64.0).abs() < 1.0, "{areas:?}");
+        // The straight sides have no points of their own.
+        assert!(edges.iter().all(|points| points.len() <= 8), "{edges:?}");
+        // A stair is a slant.
+        let stair = alpha_edges(30, 30, |x, y| x <= y).unwrap();
+        assert!(stair.len() == 1 && stair[0].len() <= 8, "{stair:?}");
+        assert!(alpha_edges(5, 5, |_, _| true).is_none() && alpha_edges(5, 5, |_, _| false).is_none());
     }
 
     #[test]

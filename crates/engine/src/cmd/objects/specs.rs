@@ -1,7 +1,9 @@
 use super::arrange::{bounds, copy_to, move_with_text, order};
 use super::embedded::{has_embedded_file, save_embedded};
 use super::group::{add_object, group, ungroup};
-use super::picture::{PictureLight, adjust, clear_lum, crop, each_picture, relook, remove_background, reset, shape_size, size};
+use super::picture::{
+    PictureLight, adjust, clear_lum, crop, each_picture, relook, remove_background, reset, set_border, set_style, shape_size, size,
+};
 use super::preset::{add_text, can_hold_text, change_shape, drag_point, has_points};
 use super::select::{
     all_objects, alt_text, can_group, edit_obj, has_any_picture, has_any_shape, has_any_turnable, has_floating, has_group, has_object, has_picture,
@@ -177,28 +179,12 @@ pub fn specs() -> Vec<CommandSpec> {
         })
         .params(r#"{"path"?: string, "data"?: base64}"#)
         .when(has_picture),
-        CommandSpec::new("picture.style", "Picture Styles", "Picture Format › Picture Styles", |s, v| {
-            each_picture(s, |s| {
-                // A style replaces the picture's style and border, as Word's gallery does (#2052).
-                let style = p::str(v, "style").unwrap_or("simpleFrame").to_string();
-                relook(s, |_| {}, move |l| {
-                    l.style = (style != "none").then_some(style);
-                    l.border = None;
-                })
-            })
-        })
-        .params(r#"{"style": "simpleFrame|thickFrame|rounded|softEdge|shadow|none"} (replaces the picture's style and border)"#)
-        .when(has_any_picture),
-        CommandSpec::new("picture.border", "Picture Border", "Picture Format › Picture Styles", |s, v| {
-            each_picture(s, |s| {
-                let c = p::str(v, "color").and_then(Rgb::parse).unwrap_or(Rgb::BLACK);
-                let w = p::u64(v, "width").unwrap_or(4).min(200) as u32;
-                // Replaces the picture's border, keeping its style (#2052).
-                relook(s, |_| {}, move |l| l.border = (w > 0).then_some((c, w)))
-            })
-        })
-        .params(r#"{"color"?: "RRGGBB", "width"?: px (0: none)} (replaces the picture's border)"#)
-        .when(has_any_picture),
+        CommandSpec::new("picture.style", "Picture Styles", "Picture Format › Picture Styles", set_style)
+            .params(r#"{"style": "simpleFrame|thickFrame|rounded|softEdge|shadow|none"} (replaces the picture's style and border)"#)
+            .when(has_any_picture),
+        CommandSpec::new("picture.border", "Picture Border", "Picture Format › Picture Styles", set_border)
+            .params(r#"{"color"?: "RRGGBB", "width"?: points (0: none)} (changes the line around the picture; one it doesn't have is black and 0.75 points wide unless said)"#)
+            .when(has_any_picture),
         CommandSpec::new("arrange.rotate", "Rotate", "Layout › Arrange", |s, v| {
             // Turns and flips are the object's angle and mirroring (DrawingML `a:xfrm`): the
             // picture's pixels are never rewritten. A flip mirrors what is on the page, so a

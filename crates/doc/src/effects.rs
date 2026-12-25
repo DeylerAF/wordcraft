@@ -1,12 +1,13 @@
 //! Shape effects (DrawingML `a:effectLst`, ECMA-376 Part 1 §20.1.8): an outer shadow, a glow and
 //! soft edges. Lengths are points, angles degrees, transparencies percent (0 = opaque).
 //!
-//! Renderers approximate the blurs with [`bands`]: a few copies of the shape's silhouette, grown
-//! or shrunk by steps and overlaid with partial opacity, so the screen and PDF output (which has
-//! no blur filter) match.
+//! Renderers approximate the blurs with [`Band`]s: copies of the shape's silhouette, grown or
+//! shrunk by steps and overlaid with partial opacity, so the screen and PDF output (which has no
+//! blur filter) match.
 
 use serde::{Deserialize, Serialize};
 
+use crate::para::ShapeKind;
 use crate::props::Rgb;
 
 /// Largest blur radius, points.
@@ -127,6 +128,11 @@ impl Shadow {
     pub fn opacity(&self) -> f32 {
         1.0 - self.sanitized().transparency / 100.0
     }
+    /// The steps it fades out by. Measured in Word: the silhouette blurred with a third of the
+    /// blur radius.
+    pub fn bands(&self) -> Vec<Band> {
+        Band::blurred(0.0, self.sanitized().blur / 3.0, self.opacity())
+    }
 }
 
 impl Glow {
@@ -137,6 +143,12 @@ impl Glow {
     /// Opacity 0..1.
     pub fn opacity(&self) -> f32 {
         1.0 - self.sanitized().transparency / 100.0
+    }
+    /// The steps it fades out by. Measured in Word: half as strong 0.45 of its size out from the
+    /// silhouette, and blurred with a sixth of it.
+    pub fn bands(&self) -> Vec<Band> {
+        let size = self.sanitized().size;
+        Band::blurred(size * 0.45, size / 6.0, self.opacity())
     }
 }
 
@@ -172,6 +184,97 @@ impl ShapeEffects {
     }
 }
 
+/// One step of a silhouette's blurred edge: a copy of the silhouette, filled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    /// How much further out its edges are, points (negative: further in).
+    pub grow: f32,
+    /// How far the corners of a rectangle are rounded, points: two blurred edges meet in a curve.
+    pub corner: f32,
+    /// The opacity it is filled with, 0..1.
+    pub alpha: f32,
+}
+
+impl Band {
+    /// The steps of a silhouette whose edges are moved out by `middle` points, round its corners,
+    /// and then blurred (a Gaussian blur of standard deviation `sigma`): overlaid in any order, in
+    /// one colour, they go from nothing outside to `opacity` inside.
+    pub fn blurred(middle: f32, sigma: f32, opacity: f32) -> Vec<Band> {
+        let (middle, sigma) = (clamp(middle, -1000.0, 1000.0, 0.0), clamp(sigma, 0.0, 1000.0, 0.0));
+        let opacity = clamp(opacity, 0.0, 1.0, 0.0);
+        if opacity <= 0.0 {
+            return Vec::new();
+        }
+        if sigma < 0.05 {
+            return vec![Band { grow: middle, corner: middle.max(0.0), alpha: opacity }];
+        }
+        // The fade is about four deviations wide.
+        let n = ((sigma * 4.0).ceil() as usize).clamp(4, 24);
+        let nf = n as f32;
+        (1..=n)
+            .map(|m| {
+                // The m-th step from the outside stands where the blurred edge is this strong.
+                let level = (m as f32 - 0.5) / nf;
+                let edge = quantile(level);
+                // In a corner two edges fade at once: there the same strength is further in, by
+                // what rounding the corner takes off along each of them.
+                let corner = (quantile(level.sqrt()) - edge) / (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+                Band { grow: middle - sigma * edge, corner: middle.max(0.0) + (sigma * corner).max(0.0), alpha: step_alpha(opacity, m, nf) }
+            })
+            .collect()
+    }
+
+    /// The steps the edges of a shape with soft edges of `radius` fade out by, inside its outline;
+    /// `side` is its shorter side. Measured in Word: half as strong 0.92 of the radius in, and
+    /// blurred with a third of it. Where the fades of two opposite edges meet, the shape never
+    /// gets to be whole.
+    pub fn soft(radius: f32, side: f32, opacity: f32) -> Vec<Band> {
+        let radius = clamp(radius, 0.0, MAX_SOFT_EDGE, 0.0);
+        let (middle, sigma) = (0.92 * radius, radius / 3.0);
+        let one = if sigma > 0.0 { reached((clamp(side, 0.0, 1e6, 0.0) / 2.0 - middle) / sigma) } else { 1.0 };
+        Band::blurred(-middle, sigma, opacity * ((2.0 * one - 1.0) / one).max(0.0))
+    }
+
+    /// The kind and the corner (in 100000ths of the shorter side) that this copy of a `kind` shape
+    /// with `corner` has, `w` × `h` points grown: a rectangle's is a rounded rectangle.
+    pub fn outline(&self, kind: ShapeKind, corner: Option<u32>, (w, h): (f32, f32)) -> (ShapeKind, Option<u32>) {
+        let side = w.min(h);
+        if !matches!(kind, ShapeKind::Rectangle | ShapeKind::TextBox) || self.corner <= 0.0 || side.is_nan() || side <= 0.0 {
+            return (kind, corner);
+        }
+        let share = (self.corner / side * 100_000.0).min(crate::connector::MAX_CORNER as f32);
+        (ShapeKind::RoundedRectangle, Some(share as u32))
+    }
+}
+
+/// The factors of the logistic curve 1 / (1 + exp(-(CUBIC z³ + LINEAR z))), which is within 0.0002
+/// of what a normal distribution has reached `z` standard deviations from its middle.
+const CUBIC: f32 = 0.07056;
+const LINEAR: f32 = 1.5976;
+
+/// How much of a normal distribution is reached `z` standard deviations from its middle, 0..1.
+fn reached(z: f32) -> f32 {
+    let z = clamp(z, -6.0, 6.0, 0.0);
+    1.0 / (1.0 + (-(CUBIC * z * z * z + LINEAR * z)).exp())
+}
+
+/// Where a normal distribution has reached `level` (0..1), in standard deviations from its middle:
+/// [`reached`] the other way round.
+fn quantile(level: f32) -> f32 {
+    let level = level.clamp(1e-4, 1.0 - 1e-4);
+    let (a, b) = (LINEAR / CUBIC, (level / (1.0 - level)).ln() / CUBIC);
+    2.0 * (a / 3.0).sqrt() * ((1.5 * b / a * (3.0 / a).sqrt()).asinh() / 3.0).sinh()
+}
+
+/// The opacity of the `m`-th of `n` copies laid over one another, so that `m` of them together
+/// cover with `opacity`·m/n.
+fn step_alpha(opacity: f32, m: usize, n: f32) -> f32 {
+    let before = 1.0 - opacity * (m as f32 - 1.0) / n;
+    let after = 1.0 - opacity * m as f32 / n;
+    let alpha = if before > 0.0 { 1.0 - after / before } else { 1.0 };
+    alpha.clamp(0.0, 1.0)
+}
+
 /// Bands approximating a blurred edge: `(grow, alpha)` pairs. Each is a copy of the silhouette
 /// grown outward by `grow` points (negative shrinks it), filled with opacity `alpha`; overlaid in
 /// any order, in one colour, they ramp linearly from `opacity` at `from` to nothing at `to`.
@@ -189,12 +292,8 @@ pub fn bands(from: f32, to: f32, opacity: f32) -> Vec<(f32, f32)> {
     let nf = n as f32;
     (1..=n)
         .map(|m| {
-            // The m-th band from the outside: after it, coverage is opacity·m/n.
-            let grow = to - span * (m as f32 - 0.5) / nf;
-            let before = 1.0 - opacity * (m as f32 - 1.0) / nf;
-            let after = 1.0 - opacity * m as f32 / nf;
-            let alpha = if before > 0.0 { 1.0 - after / before } else { 1.0 };
-            (grow, alpha.clamp(0.0, 1.0))
+            // The m-th band from the outside.
+            (to - span * (m as f32 - 0.5) / nf, step_alpha(opacity, m, nf))
         })
         .collect()
 }
@@ -213,6 +312,58 @@ mod tests {
         }
         assert_eq!(bands(0.0, 0.0, 0.5), vec![(0.0, 0.5)]);
         assert!(bands(f32::NAN, f32::INFINITY, f32::NAN).is_empty());
+    }
+
+    #[test]
+    fn a_blurred_edge_is_half_as_strong_where_it_was() {
+        let (middle, sigma) = (3.0, 5.0);
+        let bands = Band::blurred(middle, sigma, 0.8);
+        let at = |x: f32| 1.0 - bands.iter().filter(|b| b.grow > x).map(|b| 1.0 - b.alpha).product::<f32>();
+        assert!((at(middle) - 0.4).abs() < 0.03, "{}", at(middle));
+        assert!((at(middle - 4.0 * sigma) - 0.8).abs() < 1e-4 && at(middle + 4.0 * sigma) == 0.0);
+        // One deviation in and out, as a normal distribution has it.
+        assert!((at(middle - sigma) - 0.8 * 0.841).abs() < 0.03 && (at(middle + sigma) - 0.8 * 0.159).abs() < 0.03);
+        assert!(bands.windows(2).all(|w| w[0].grow > w[1].grow && w[0].corner > w[1].corner), "rounder further out");
+        assert_eq!(Band::blurred(1.0, 0.0, 0.5), vec![Band { grow: 1.0, corner: 1.0, alpha: 0.5 }]);
+        assert_eq!(Band::blurred(-1.0, 0.0, 0.5), vec![Band { grow: -1.0, corner: 0.0, alpha: 0.5 }]);
+        assert!(Band::blurred(f32::NAN, f32::INFINITY, f32::NAN).is_empty());
+        assert!(Band::blurred(0.0, 5.0, 1.0).iter().all(|b| b.grow.is_finite() && b.corner.is_finite()));
+    }
+
+    #[test]
+    fn a_rectangles_copies_have_round_corners() {
+        let band = Band { grow: 2.0, corner: 5.0, alpha: 1.0 };
+        assert_eq!(band.outline(ShapeKind::Rectangle, None, (50.0, 20.0)), (ShapeKind::RoundedRectangle, Some(25_000)));
+        assert_eq!(band.outline(ShapeKind::Rectangle, None, (50.0, 8.0)).1, Some(crate::connector::MAX_CORNER));
+        assert_eq!(band.outline(ShapeKind::Ellipse, None, (50.0, 20.0)), (ShapeKind::Ellipse, None));
+        let sharp = Band { corner: 0.0, ..band };
+        assert_eq!(sharp.outline(ShapeKind::Rectangle, None, (50.0, 20.0)), (ShapeKind::Rectangle, None));
+    }
+
+    #[test]
+    fn effects_fade_where_word_has_them() {
+        let half = |bands: &[Band], opacity: f32| {
+            let mut left = 1.0;
+            bands
+                .iter()
+                .find(|b| {
+                    left *= 1.0 - b.alpha;
+                    1.0 - left >= opacity / 2.0
+                })
+                .map(|b| b.grow)
+        };
+        let shadow = Shadow { blur: 12.0, ..Shadow::default() };
+        assert!(half(&shadow.bands(), shadow.opacity()).is_some_and(|at| at.abs() < 1.0), "a shadow's edge stays where it is");
+        let glow = Glow { size: 20.0, transparency: 0.0, ..Glow::default() };
+        assert!(half(&glow.bands(), 1.0).is_some_and(|at| at > 5.0 && at < 15.0), "a glow is half as strong half way out");
+        assert!(half(&Band::soft(10.0, 100.0, 1.0), 1.0).is_some_and(|at| at < -5.0 && at > -11.0), "soft edges fade inside the outline");
+        let most = |radius: f32, side: f32| {
+            let shown = Band::soft(radius, side, 1.0).into_iter().filter(|b| b.grow > -side / 2.0);
+            1.0 - shown.map(|b| 1.0 - b.alpha).product::<f32>()
+        };
+        assert!(most(10.0, 100.0) > 0.99, "whole in the middle");
+        assert!((0.1..0.3).contains(&most(25.0, 50.0)), "a fifth of it where the fades meet: {}", most(25.0, 50.0));
+        assert!((-20..=20).all(|z| (quantile(reached(z as f32 / 10.0)) - z as f32 / 10.0).abs() < 1e-2));
     }
 
     #[test]

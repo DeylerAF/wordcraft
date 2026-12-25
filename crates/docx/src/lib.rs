@@ -5,11 +5,17 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod fit;
+mod looks;
 mod model_bridge;
 mod presets;
 mod scheme;
 pub use scheme::copy_format_scheme;
 mod vectors;
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use wordcraft_doc::picture_look::PictureLook;
 
 pub use craft_docx::{
     DEFAULT_SPIN_COUNT, DocxError, EmbeddedFont, Flavor, MAX_PASSWORD_CHARS, MAX_SOURCES, MAX_XML_FILE, PASSWORD_REQUIRED, PasswordCheck,
@@ -58,11 +64,12 @@ pub fn read_with_password(bytes: &[u8], password: Option<&str>) -> Result<wordcr
 
 /// Read a package with options.
 pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Document, DocxError> {
+    let keeps = looks::Keeps::default();
     let bridge_importer = |shared_chunk: &craft_docx::AltChunk| -> Option<craft_wordmodel::Document> {
         let importer = opts.chunks?;
         let chunk = AltChunk { content_type: shared_chunk.content_type, part: shared_chunk.part, bytes: shared_chunk.bytes };
         let doc = importer(&chunk)?;
-        match model_bridge::to_shared_with_presets(&doc) {
+        match model_bridge::to_shared_marked(&doc, &|look| looks::keep(&keeps, looks::Kept::Look(look))) {
             Ok(shared) => Some(shared),
             Err(e) => {
                 log::warn!("docx: dropping alt chunk {}: {e}", chunk.part);
@@ -71,65 +78,95 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
         }
     };
 
-    // An encrypted package is opened here, so that its shapes can be looked at too.
+    // An encrypted package is opened here, so that its drawings can be looked at too.
     let opened = if is_encrypted(bytes) { Some(decrypt(bytes, opts.password)?) } else { None };
     let bytes = opened.as_deref().unwrap_or(bytes);
-    let marked = presets::mark_package(bytes);
+    // Read once and thrown away: not worth compressing.
+    let marked = presets::changed_package(bytes, |text| marked(text, &keeps), |_| craft_zip::Compression::Stored);
     let shared_opts = craft_docx::ReadOptions {
         password: if opened.is_some() { None } else { opts.password },
         chunks: opts.chunks.as_ref().map(|_| &bridge_importer as craft_docx::ChunkImporter),
     };
 
     let shared = craft_docx::read_with(marked.as_deref().unwrap_or(bytes), &shared_opts)?;
-    let mut doc = from_shared_model(shared)?;
+    let looks = looks::resolved(keeps.take(), &shared.settings.theme_colors);
+    let mut doc = model_bridge::from_shared_marked(shared, looks)?;
     scheme::read(bytes, &mut doc);
     doc.media.extend(vectors::read(bytes));
     Ok(doc)
 }
 
+/// `text`, some markup, with what the shared reader doesn't know in terms it does: the presets of
+/// shapes ([`presets::mark`]) and the looks of pictures ([`looks::mark`]). `None` when it has none.
+fn marked(text: &str, keeps: &looks::Keeps) -> Option<String> {
+    let presets = presets::mark(text);
+    looks::mark(presets.as_deref().unwrap_or(text), keeps).or(presets)
+}
+
 /// Read a Word XML file (`.xml`).
 pub fn read_xml(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocxError> {
-    let marked = std::str::from_utf8(bytes).ok().and_then(presets::mark);
+    let keeps = looks::Keeps::default();
+    let marked = std::str::from_utf8(bytes).ok().and_then(|text| marked(text, &keeps));
     let shared = craft_docx::read_xml(marked.as_ref().map_or(bytes, |text| text.as_bytes()))?;
-    let mut doc = from_shared_model(shared)?;
+    let looks = looks::resolved(keeps.take(), &shared.settings.theme_colors);
+    let mut doc = model_bridge::from_shared_marked(shared, looks)?;
     if let Ok(text) = std::str::from_utf8(bytes) {
         scheme::read_flat(text, &mut doc);
     }
     Ok(doc)
 }
 
+/// What a document has that the shared model doesn't: the looks of its pictures by their numbers.
+struct Marked {
+    looks: Vec<Arc<PictureLook>>,
+}
+
+/// `doc` for the shared writer, with a number where each picture has a look, and those looks.
+fn numbered(doc: &wordcraft_doc::Document) -> Result<(craft_wordmodel::Document, Marked), DocxError> {
+    let looks = RefCell::new(Vec::new());
+    let number = |look| {
+        let mut looks = looks.borrow_mut();
+        looks.push(look);
+        u32::try_from(looks.len()).ok()
+    };
+    let shared = model_bridge::to_shared_marked(doc, &number)?;
+    Ok((shared, Marked { looks: looks.take() }))
+}
+
 /// Write a document as `.docx`.
 pub fn write(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
-    let shared = model_bridge::to_shared_with_presets(doc)?;
-    craft_docx::write(&shared).map(|bytes| finished(bytes, doc))
+    let (shared, marked) = numbered(doc)?;
+    craft_docx::write(&shared).map(|bytes| finished(bytes, doc, &marked))
 }
 
 /// Write a document with a specific package flavor.
 pub fn write_as(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
-    let shared = model_bridge::to_shared_with_presets(doc)?;
-    craft_docx::write_as(&shared, flavor).map(|bytes| finished(bytes, doc))
+    let (shared, marked) = numbered(doc)?;
+    craft_docx::write_as(&shared, flavor).map(|bytes| finished(bytes, doc, &marked))
 }
 
 /// Write a Word package with the already-confirmed loss of radio interactivity.
 pub fn write_as_flattening_radios(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
-    let shared = model_bridge::to_shared_with_presets(doc)?;
+    let (shared, marked) = numbered(doc)?;
     let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
-    craft_docx::write_as_with_options(&shared, flavor, options).map(|bytes| finished(bytes, doc))
+    craft_docx::write_as_with_options(&shared, flavor, options).map(|bytes| finished(bytes, doc, &marked))
 }
 
-/// A package the shared writer wrote of `doc` with what that writer doesn't know: the names of its
-/// preset shapes, the vector sources of its pictures, the theme's format scheme and the flags of
-/// its styles.
-fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document) -> Vec<u8> {
-    vectors::write(scheme::restore_package(presets::restore_package(bytes), doc), &doc.media)
+/// A package the shared writer wrote of `doc` with what that writer doesn't know: the names of
+/// its preset shapes, the looks and the vector sources of its pictures, the theme's format
+/// scheme and the flags of its styles.
+fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document, marked: &Marked) -> Vec<u8> {
+    let bytes = looks::restore_package(presets::restore_package(bytes), &marked.looks);
+    vectors::write(scheme::restore_package(bytes, doc), &doc.media)
 }
 
 /// Write a document as a Flat OPC XML file.
 pub fn write_flat(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
-    let shared = model_bridge::to_shared_with_presets(doc)?;
+    let (shared, marked) = numbered(doc)?;
     let bytes = craft_docx::write_flat(&shared)?;
     let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(bytes) };
     let text = presets::restore(text).unwrap_or_else(|| text.to_string());
+    let text = looks::restore(&text, &marked.looks).unwrap_or(text);
     let text = scheme::patch_markup(&text, doc).unwrap_or(text);
     Ok(text.into_bytes())
 }

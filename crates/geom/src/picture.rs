@@ -219,8 +219,12 @@ pub fn density(bytes: &[u8]) -> Option<(f32, f32)> {
         for _ in 0..64 {
             match bytes.get(at.checked_add(4)?..at.checked_add(8)?)? {
                 b"pHYs" => {
+                    // Anything but dots in a metre is only how high a dot is for its width.
+                    if bytes.get(at + 16) != Some(&1) {
+                        return None;
+                    }
                     let metre = |at: usize| dots(f64::from(long(at)?) * 0.0254);
-                    return Some((metre(at + 8)?, metre(at + 12)?)).filter(|_| bytes.get(at + 16) == Some(&1));
+                    return Some((metre(at + 8)?, metre(at + 12)?));
                 }
                 b"IDAT" | b"IEND" => return None,
                 _ => at = at.checked_add(12)?.checked_add(long(at)? as usize)?,

@@ -108,20 +108,21 @@ pub(super) fn group(s: &mut Session, _: &Value) -> CmdResult {
             let mut obj = obj.clone();
             obj.set_size(cw, ch);
             if let Some(f) = obj.float_mut() {
-                // Each member keeps its own alt text.
-                let alt = std::mem::take(&mut f.alt);
-                *f = Float { alt, ..Float::default() };
+                // Each member keeps its own alt text and look.
+                let (alt, look) = (std::mem::take(&mut f.alt), f.look.take());
+                *f = Float { alt, look, ..Float::default() };
                 f.set_spin(spin);
             }
             GroupChild { x: x - x0, y: y - y0, obj }
         })
         .collect();
     // The group takes the first member's placement, not its size as a share of the page or a
-    // margin (the group's box is the one around its members); its members keep their own alt text.
+    // margin (the group's box is the one around its members); its members keep their own alt text
+    // and look.
     let mut float = found
         .first()
         .and_then(|(o, _)| o.frame())
-        .map(|(_, _, f)| Float { alt: Default::default(), rel_w: None, rel_h: None, ..f.clone() })
+        .map(|(_, _, f)| Float { alt: Default::default(), look: None, rel_w: None, rel_h: None, ..f.clone() })
         .unwrap_or_default();
     float.set_spin(Spin::default());
     let grouped = InlineObject::Group { w, h, float, ch_w: w, ch_h: h, children, canvas: None };
@@ -213,9 +214,10 @@ pub(super) fn ungroup(s: &mut Session, _: &Value) -> CmdResult {
             // Grown to its smallest size about its centre, so it stays centred where it was.
             let (x, y) = (x - (mw - cw) / 2.0, y - (mh - ch) / 2.0);
             if let Some(f) = c.float_mut() {
-                // Each member keeps its own alt text; the group's placement is shared out.
-                let alt = std::mem::take(&mut f.alt);
-                *f = Float { x: (float.x + x).clamp(-MAX_OFFSET, MAX_OFFSET), y: (float.y + y).clamp(-MAX_OFFSET, MAX_OFFSET), alt, ..float.clone() };
+                // Each member keeps its own alt text and look; the group's placement is shared out.
+                let (alt, look) = (std::mem::take(&mut f.alt), f.look.take());
+                let (x, y) = ((float.x + x).clamp(-MAX_OFFSET, MAX_OFFSET), (float.y + y).clamp(-MAX_OFFSET, MAX_OFFSET));
+                *f = Float { x, y, alt, look, ..float.clone() };
                 f.set_spin(spin);
                 (f.rel_w, f.rel_h) = (part(group_share.0, mw, true), part(group_share.1, mh, false));
             }

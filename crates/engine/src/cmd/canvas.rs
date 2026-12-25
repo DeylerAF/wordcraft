@@ -148,7 +148,7 @@ pub fn add_member(s: &mut Session, obj: InlineObject) -> Result<Option<usize>, C
     let (ow, oh) = ((ow * k).max(1.0), (oh * k).max(1.0));
     obj.set_size(ow, oh);
     if let Some(f) = obj.float_mut() {
-        *f = Float::default();
+        *f = Float { look: f.look.take(), ..Float::default() };
     }
     let step = 12.0 * (n % 6) as f32;
     let x = ((cw - ow) / 2.0 + step).clamp(0.0, (cw - ow).max(0.0));

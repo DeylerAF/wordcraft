@@ -57,19 +57,13 @@ pub(crate) fn stood_for(freeform: &Freeform) -> Option<Preset> {
     }
 }
 
-/// The package `bytes` with the presets the shared reader doesn't know changed for custom
-/// geometries; `None` when it has none, or can't be read (the shared reader says why).
-pub(crate) fn mark_package(bytes: &[u8]) -> Option<Vec<u8>> {
-    // Read once and thrown away: not worth compressing.
-    changed_package(bytes, mark, |_| Compression::Stored)
-}
-
 /// A package just written with its presets as they are named; `bytes` when it has none.
 pub(crate) fn restore_package(bytes: Vec<u8>) -> Vec<u8> {
     changed_package(&bytes, restore, |stored| if stored { Compression::Stored } else { Compression::Deflated }).unwrap_or(bytes)
 }
 
-/// `bytes` with each part of markup that `change` changes; `None` when it changes none.
+/// `bytes` with each part of markup that `change` changes; `None` when it changes none, or when the
+/// package can't be read (the shared reader says why).
 /// `compression` is told whether an entry was stored uncompressed.
 pub(crate) fn changed_package(bytes: &[u8], change: impl Fn(&str) -> Option<String>, compression: impl Fn(bool) -> Compression) -> Option<Vec<u8>> {
     let mut archive = Archive::open(bytes, LIMITS).ok()?;
@@ -205,6 +199,13 @@ fn read_preset(tags: &mut Tags<'_>, tag: &Tag<'_>) -> Option<(Preset, usize)> {
     Some((Preset::new(name, &values)?, end))
 }
 
+/// The preset of the first `a:prstGeom` of `text`, some markup.
+pub(crate) fn first_preset(text: &str) -> Option<Preset> {
+    let mut tags = Tags { text, at: 0 };
+    let tag = tags.find(|tag| tag.name == "prstGeom")?;
+    read_preset(&mut tags, &tag).map(|(preset, _)| preset)
+}
+
 fn colon(prefix: &str) -> &str {
     if prefix.is_empty() { "" } else { ":" }
 }
@@ -224,7 +225,7 @@ fn custom_geometry(prefix: &str, points: &[[f32; 2]]) -> String {
 
 /// `a:prstGeom` as Word writes it: every adjust value once there is one, by the names the preset
 /// gives them.
-fn preset_geometry(prefix: &str, preset: &Preset) -> String {
+pub(crate) fn preset_geometry(prefix: &str, preset: &Preset) -> String {
     let p = format!("{prefix}{}", colon(prefix));
     let name = &preset.name;
     if preset.adjust.is_empty() {
@@ -306,6 +307,11 @@ impl<'a> Tag<'a> {
     /// The value of attribute `name`, as written.
     pub(crate) fn attr(&self, name: &str) -> Option<&'a str> {
         self.attrs().find(|(key, _)| *key == name).map(|(_, value)| value)
+    }
+
+    /// Whether it may declare a namespace.
+    pub(crate) fn declares(&self) -> bool {
+        self.rest.contains("xmlns")
     }
 
     /// Its attributes, with their prefixes, and their values, as written.

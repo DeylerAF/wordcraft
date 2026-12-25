@@ -15,11 +15,14 @@ use crate::para::{ClKind, LineEnd, ParaLayout};
 use crate::{Page, Placed};
 
 mod glyphs;
+mod heads;
 mod lines;
 mod objects;
 mod options;
+mod outline;
 mod page;
 mod paint;
+mod picture;
 mod preset;
 
 pub(crate) use glyphs::author_order;
@@ -130,6 +133,9 @@ pub enum Draw {
     /// `items` clipped to `rect` (a Drawing Canvas's members to its frame). Inside a
     /// [`Draw::Rotated`], `rect` is in the turned frame's (unturned) coordinates.
     Clip { rect: Rect, items: Vec<Draw> },
+    /// `items` clipped to the area inside `segs` (non-zero rule): a picture cut to a shape. In the
+    /// coordinates of the frame it is drawn in, as for [`Draw::Clip`].
+    Cut { segs: Vec<PathSeg>, items: Vec<Draw> },
     /// Text drawn from its outlines with WordArt effects (and bent, in a warped text box):
     /// `path` in page coordinates, painted as [`crate::wordart::art_layers`] says. `color` is the
     /// run's own colour, the fill when the effects set none. `text_bg`: as for [`Draw::Glyphs`].

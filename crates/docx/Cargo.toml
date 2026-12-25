@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 craft-docx = { workspace = true }
+craft-drawingml = { workspace = true }
 craft-wordmodel = { workspace = true }
 wordcraft-doc = { workspace = true }
 craft-xml = { workspace = true }

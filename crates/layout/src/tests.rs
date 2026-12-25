@@ -19344,6 +19344,82 @@ fn shape_fills_paint_their_frame() {
     assert!((c.0 as i32 - 128).abs() <= 1 && (a - 0.8).abs() < 1e-3, "{c:?} {a}");
 }
 
+/// Word mixes two colours that share all of a gradient as light, and more of them, or two that
+/// aren't equally opaque, evenly.
+#[test]
+fn a_gradient_of_two_colors_is_mixed_as_light() {
+    use display::paint_for;
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind};
+    use wordcraft_doc::wordart::GradStop;
+    let across = |stops: &[(f32, Rgb, f32)]| {
+        let stops = stops.iter().map(|(pos, color, transparency)| GradStop { pos: *pos, color: *color, transparency: *transparency }).collect();
+        let kind = GradientKind::Linear { angle: 0.0, scaled: false };
+        let fill = Fill::Gradient(Arc::new(Gradient { stops, kind, tile: None, rot_with_shape: true, flip: GradientFlip::None }));
+        let paint = paint_for(&fill, Rect::new(0.0, 0.0, 100.0, 50.0)).unwrap();
+        [0.0, 25.0, 50.0, 75.0, 100.0].map(|x| paint.at(x, 10.0).0.0)
+    };
+    let (black, white) = (Rgb::BLACK, Rgb::WHITE);
+    let light = across(&[(0.0, black, 0.0), (100.0, white, 0.0)]);
+    assert!(light[0] == 0 && light[4] == 255 && light[1] > 90 && light[2] > 170 && light[3] > 225, "{light:?}");
+    let back = across(&[(0.0, white, 0.0), (100.0, black, 0.0)]);
+    assert!(light.iter().zip(back.iter().rev()).all(|(a, b)| a.abs_diff(*b) <= 1), "the same the other way: {light:?} {back:?}");
+    let even = [0, 64, 128, 191, 255];
+    let near = |got: [u8; 5]| got.iter().zip(even).all(|(a, b)| a.abs_diff(b) <= 1);
+    assert!(near(across(&[(0.0, black, 0.0), (50.0, Rgb(128, 128, 128), 0.0), (100.0, white, 0.0)])));
+    assert!(near(across(&[(0.0, black, 0.0), (100.0, white, 50.0)])));
+    assert!(!near(across(&[(0.0, black, 50.0), (100.0, white, 50.0)])), "as see-through as each other");
+}
+
+/// A gradient that doesn't turn with its shape keeps its direction on the page, and runs across
+/// what the turned shape covers there.
+#[test]
+fn a_gradient_that_stays_put_keeps_its_direction_on_the_page() {
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind};
+    use wordcraft_doc::para::{Float, ShapeKind};
+    use wordcraft_doc::wordart::GradStop;
+    let (red, blue) = (Rgb(255, 0, 0), Rgb(0, 0, 255));
+    // The colours at the left, the right, the top and the bottom of the page's box of a shape 60 by 30
+    // points, turned a quarter to the right.
+    let shown = |rot_with_shape: bool| {
+        let stops = [(0.0, red), (100.0, blue)].map(|(pos, color)| GradStop { pos, color, transparency: 0.0 }).to_vec();
+        let kind = GradientKind::Linear { angle: 0.0, scaled: false };
+        let shape = InlineObject::Shape {
+            kind: ShapeKind::Rectangle,
+            w: 60.0,
+            h: 30.0,
+            fill: Some(Fill::Gradient(Arc::new(Gradient { stops, kind, tile: None, rot_with_shape, flip: GradientFlip::None }))),
+            stroke: None,
+            stroke_width: 0.0,
+            float: Float { rot: 90.0, ..Default::default() },
+            story: None,
+            freeform: None,
+            effects: Default::default(),
+            extra: Default::default(),
+        };
+        let mut doc = Document::from_text("Scan");
+        doc.insert_object(&Pos::body(0, 0), shape, &Default::default()).unwrap();
+        let draws = display::page_display(&doc, &lay(&doc).pages[0], &Default::default());
+        let turned = draws.iter().find_map(|d| match d {
+            display::Draw::Rotated { cx, cy, spin, items } => Some((*cx, *cy, *spin, items.first()?)),
+            _ => None,
+        });
+        let Some((cx, cy, spin, display::Draw::Shape { fill: Some(paint), .. })) = turned else { panic!("{draws:?}") };
+        [(-14.9, 0.0), (14.9, 0.0), (0.0, -29.9), (0.0, 29.9)].map(|(dx, dy)| {
+            let (x, y) = spin.unapply(cx, cy, cx + dx, cy + dy);
+            let Rgb(r, _, b) = paint.at(x, y).0;
+            if r > 240 && b < 40 {
+                'r'
+            } else if b > 240 && r < 40 {
+                'b'
+            } else {
+                '-'
+            }
+        })
+    };
+    assert_eq!(shown(true), ['-', '-', 'r', 'b'], "it turns with the shape");
+    assert_eq!(shown(false), ['r', 'b', '-', '-'], "from left to right on the page");
+}
+
 #[test]
 fn cell_widths_override_grid() {
     crate::test_fonts();
@@ -20297,6 +20373,7 @@ fn split_cell_moves_image_frame() {
             path: Path::top(0),
             off: 0,
             spin: Default::default(),
+            look: None,
         };
         let frame = Placed::Object {
             rect,

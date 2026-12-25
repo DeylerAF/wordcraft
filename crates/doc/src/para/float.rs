@@ -243,6 +243,10 @@ pub struct Float {
     /// the turned object overhang it (see [`Float::line_pad`]). Cleared by [`Float::set_spin`].
     #[serde(skip_serializing_if = "is_false")]
     pub bare_turn: bool,
+    /// What a picture is drawn with besides its pixels: its border, its effects, the shape it is
+    /// cut to. `None` for any other object, and for a picture that is only its pixels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<std::sync::Arc<crate::picture_look::PictureLook>>,
 }
 
 /// Longest alternative text kept (characters): hostile files and commands are capped.

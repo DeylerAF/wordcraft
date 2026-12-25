@@ -1,5 +1,5 @@
 use super::glyphs::{Authors, check_box, text_color, upright_in_vertical};
-use super::objects::{graphic_draws, inline_rect, object_draws, spun};
+use super::objects::{ObjectContext, graphic_draws, inline_rect, object_draws, spun};
 use super::options::DisplayOptions;
 use super::page::{char_box, stroke_of};
 use super::paint::Stroke;
@@ -762,6 +762,7 @@ fn inline_objects(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
         let modern = doc.settings.effective_compat_mode() >= wordcraft_doc::COMPAT_MODE_CURRENT;
         let rect = inline_rect(obj, cx, base, c.adv, (c.obj_h, c.obj_d), pl.rule_room(line, k), modern);
         let spin = obj.and_then(InlineObject::frame).map(|(_, _, f)| f.spin()).unwrap_or_default();
+        let objects = ObjectContext { doc, opts, alpha };
         match obj {
             // A turn its line keeps no room for overhangs the line; Word cuts it at the line's top
             // and bottom, not at its sides.
@@ -769,12 +770,19 @@ fn inline_objects(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
                 if o.frame().is_some_and(|(w, h, f)| f.is_bare_turn() && f.spin_pad(w, h).1 > f.line_pad(w, h, modern).1 + 0.01) =>
             {
                 let mut items = Vec::new();
-                object_draws(o, rect, Spin::default(), alpha, opts, link, &mut items);
-                let band = Rect::new(rect.x - 4000.0, ctx.top, rect.w + 8000.0, (ctx.bottom - ctx.top).max(0.0));
-                out.push(Draw::Clip { rect: band, items });
+                object_draws(objects, o, rect, Spin::default(), link, &mut items);
+                out.push(Draw::Clip { rect: line_band(rect, ctx.top, ctx.bottom), items });
+            }
+            // So it cuts the line and the shadow around a picture that keep no room of their own,
+            // where the next line begins.
+            Some(o @ InlineObject::Image { float, .. }) if outgrows(float) => {
+                let mut items = Vec::new();
+                object_draws(objects, o, rect, Spin::default(), link, &mut items);
+                let after = if ctx.li + 1 == pl.lines.len() { pl.rp.space_after.max(0.0) } else { 0.0 };
+                out.push(Draw::Clip { rect: line_band(rect, ctx.top, ctx.bottom + after), items });
             }
             Some(o @ (InlineObject::Image { .. } | InlineObject::Shape { .. } | InlineObject::Group { .. })) => {
-                object_draws(o, rect, Spin::default(), alpha, opts, link, out)
+                object_draws(objects, o, rect, Spin::default(), link, out)
             }
             Some(InlineObject::Graphic { graphic, alt, .. }) => {
                 let mut draws = Vec::new();
@@ -796,6 +804,18 @@ fn inline_objects(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             _ => {}
         }
     }
+}
+
+/// The page from `top` to `bottom`, however wide what is drawn at `rect` is.
+fn line_band(rect: Rect, top: f32, bottom: f32) -> Rect {
+    Rect::new(rect.x - 4000.0, top, rect.w + 8000.0, (bottom - top).max(0.0))
+}
+
+/// Whether what is drawn around an inline picture reaches further up or down than the room its
+/// line keeps for it. A turned one keeps the room of its turn.
+fn outgrows(float: &wordcraft_doc::para::Float) -> bool {
+    let [_, top, _, bottom] = float.effect_extent();
+    float.spin().is_identity() && float.look.as_ref().is_some_and(|look| look.reach()[1] > top + 0.01 || look.reach()[3] > bottom + 0.01)
 }
 
 fn proofing_marks(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {

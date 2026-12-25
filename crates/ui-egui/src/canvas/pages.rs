@@ -59,13 +59,13 @@ pub(super) fn page_content_key(page: &Page) -> u64 {
                     (x0.to_bits(), y0.to_bits(), x1.to_bits(), y1.to_bits()).hash(&mut h);
                     let _ = write!(HashFmt(&mut h), "{border:?}");
                 }
-                Placed::Image { rect, media, crop, spin, fx, .. } => {
+                Placed::Image { rect, media, crop, spin, fx, look, .. } => {
                     (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits()).hash(&mut h);
                     media.hash(&mut h);
                     for c in crop {
                         c.to_bits().hash(&mut h);
                     }
-                    let _ = write!(HashFmt(&mut h), "{spin:?}|{fx:?}");
+                    let _ = write!(HashFmt(&mut h), "{spin:?}|{fx:?}|{look:?}");
                 }
                 Placed::Shape { rect, kind, fill, stroke, stroke_width, effects, freeform, spin, extra, .. } => {
                     (rect.x.to_bits(), rect.y.to_bits(), rect.w.to_bits(), rect.h.to_bits(), stroke_width.to_bits()).hash(&mut h);

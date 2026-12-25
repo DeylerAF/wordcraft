@@ -321,6 +321,30 @@ fn decode_alpha(bytes: &[u8], decoded: &mut u64) -> Result<Option<Alpha>, OverBu
 
 /// The outline of `img`'s opaque pixels within `crop`: see [`Alphas::outline`].
 fn alpha_in_crop(img: &Alpha, crop: [f32; 4]) -> Option<Vec<(f32, f32)>> {
+    outlined(img, crop, ALPHA_GRID as u32, |gw, gh, opaque| alpha_outline(gw, gh, opaque).map(|hull| vec![hull]))?.pop()
+}
+
+/// Largest side of the grid [`opaque_edges`] looks at.
+const EDGE_GRID: u32 = 160;
+
+/// The edges of picture `bytes`'s opaque pixels within `crop` (left, top, right, bottom
+/// fractions), in unit coordinates of the cropped picture: clockwise around what is opaque, the
+/// other way around the holes in it. `None` when all of it is opaque, or none, or it doesn't
+/// decode.
+pub(crate) fn opaque_edges(bytes: &[u8], crop: [f32; 4]) -> Option<Vec<Vec<(f32, f32)>>> {
+    let alpha = decode_alpha(bytes, &mut 0).ok()??;
+    outlined(&alpha, crop, EDGE_GRID, |gw, gh, opaque| wordcraft_doc::wrap::alpha_edges(gw, gh, opaque))
+}
+
+/// What `trace` finds in a grid of at most `grid` cells a side laid over the part of `img` that
+/// `crop` keeps, given its width, its height and which of its cells are opaque: outlines in unit
+/// coordinates of the grid, returned in those of the cropped picture.
+fn outlined(
+    img: &Alpha,
+    crop: [f32; 4],
+    grid: u32,
+    trace: impl FnOnce(usize, usize, &dyn Fn(usize, usize) -> bool) -> Option<Vec<Vec<(f32, f32)>>>,
+) -> Option<Vec<Vec<(f32, f32)>>> {
     let (iw, ih) = (img.w, img.h);
     // The part the renderers draw (#1899): a sliver keeps its partly covered pixels.
     let [cl, ct, vw, vh] = crate::crop_window(crop);
@@ -333,8 +357,8 @@ fn alpha_in_crop(img: &Alpha, crop: [f32; 4]) -> Option<Vec<(f32, f32)>> {
     if cw == 0 || ch == 0 {
         return None;
     }
-    // A grid of cells at most ALPHA_GRID a side; a cell is opaque when a pixel sampled in it is.
-    let cell = cw.max(ch).div_ceil(ALPHA_GRID as u32).max(1);
+    // A cell is opaque when a pixel sampled in it is.
+    let cell = cw.max(ch).div_ceil(grid).max(1);
     let (gw, gh) = (cw.div_ceil(cell), ch.div_ceil(cell));
     let step = (cell / 8).max(1);
     let opaque = |gx: usize, gy: usize| {
@@ -342,13 +366,14 @@ fn alpha_in_crop(img: &Alpha, crop: [f32; 4]) -> Option<Vec<(f32, f32)>> {
         let (px1, py1) = ((px0 + cell).min(x1), (py0 + cell).min(y1));
         (py0..py1).step_by(step as usize).any(|y| (px0..px1).step_by(step as usize).any(|x| img.opaque(x, y)))
     };
-    let pts = alpha_outline(gw as usize, gh as usize, opaque)?;
+    let outlines = trace(gw as usize, gh as usize, &opaque)?;
     // Grid points onto the picture as the renderers draw the window, whose edges fall within
     // pixels (crop fractions are f32 too: 0.7 is 0.69999…). The grid may reach a little past the
     // pixels (its last cells are partial).
     let place =
         |g: f32, cells: u32, p0: u32, lo: f64, len: f64| ((f64::from(p0) + f64::from(g) * f64::from(cells * cell) - lo) / len).clamp(0.0, 1.0) as f32;
-    Some(pts.into_iter().map(|(x, y)| (place(x, gw, x0, fw * cl, fw * vw), place(y, gh, y0, fh * ct, fh * vh))).collect())
+    let placed = |(x, y): (f32, f32)| (place(x, gw, x0, fw * cl, fw * vw), place(y, gh, y0, fh * ct, fh * vh));
+    Some(outlines.into_iter().map(|points| points.into_iter().map(placed).collect()).collect())
 }
 
 #[cfg(test)]

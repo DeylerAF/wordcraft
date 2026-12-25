@@ -28,9 +28,9 @@ pub(crate) use arrange::{anchor_paragraph, nearest_line, shifted_float_offset};
 pub use embedded::{EmbeddedFile, embedded_file};
 #[cfg(test)]
 use group::ungroup;
-pub use picture::{OriginalSize, PictureLight, PictureLook, cropped_original_size, drawn_frame_size, fit_size, original_size, picture_look};
 #[cfg(test)]
-use picture::{clear_background, grown, picture_style};
+use picture::clear_background;
+pub use picture::{OriginalSize, PictureLight, PictureLook, cropped_original_size, drawn_frame_size, fit_size, original_size, picture_look};
 pub(crate) use preset::Asked;
 pub use preset::{Bent, bent, yellow_points};
 #[cfg(test)]

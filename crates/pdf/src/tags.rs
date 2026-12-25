@@ -13,7 +13,7 @@ pub(crate) fn graphic_alt(alt: &str, kind: GraphicKind) -> &str {
 pub(crate) fn holds_picture(d: &Draw) -> bool {
     match d {
         Draw::Image { .. } => true,
-        Draw::Rotated { items, .. } | Draw::Clip { items, .. } => items.iter().any(holds_picture),
+        Draw::Rotated { items, .. } | Draw::Clip { items, .. } | Draw::Cut { items, .. } => items.iter().any(holds_picture),
         _ => false,
     }
 }
@@ -22,7 +22,7 @@ pub(crate) fn holds_picture(d: &Draw) -> bool {
 pub(crate) fn holds_text(d: &Draw) -> bool {
     match d {
         Draw::Glyphs { .. } | Draw::Turned { .. } => true,
-        Draw::Rotated { items, .. } | Draw::Clip { items, .. } => items.iter().any(holds_text),
+        Draw::Rotated { items, .. } | Draw::Clip { items, .. } | Draw::Cut { items, .. } => items.iter().any(holds_text),
         _ => false,
     }
 }

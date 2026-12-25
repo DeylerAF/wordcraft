@@ -38,6 +38,8 @@ pub enum Placed {
         spin: Spin,
         /// Brightness, contrast and transparency (see [`wordcraft_doc::picfx`]).
         fx: wordcraft_doc::picfx::PicFx,
+        /// The line around it, its effects and the shape it is cut to.
+        look: Option<Arc<wordcraft_doc::picture_look::PictureLook>>,
     },
     Shape {
         rect: Rect,

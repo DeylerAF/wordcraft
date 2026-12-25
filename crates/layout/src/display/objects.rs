@@ -1,8 +1,10 @@
+use super::heads::{arrow_inset, arrowhead};
 use super::options::DisplayOptions;
-use super::paint::{Paint, paint_for};
+use super::paint::{Paint, paint_for, paint_in};
+use super::picture::picture_draws;
 use super::{BezPath, Document, Draw, FaceRef, Graphic, GraphicItem, GraphicKind, InlineObject, PathSeg, Rect, Rgb, ShapeKind, Spin, TextAlign};
 use unicode_segmentation::UnicodeSegmentation;
-use wordcraft_doc::connector::{ArrowStyle, LineCap};
+use wordcraft_doc::connector::ArrowStyle;
 
 /// The draws of a chart or diagram's items inside `rect` (page coordinates). The items were built
 /// for the size `g.w` × `g.h` (0: `rect`'s own size), so they are scaled to `rect`; strokes and text
@@ -178,14 +180,16 @@ pub(super) struct ShapeLook<'a> {
     pub effects: wordcraft_doc::effects::ShapeEffects,
     pub freeform: Option<&'a wordcraft_doc::freeform::Freeform>,
     pub extra: &'a wordcraft_doc::connector::ShapeExtra,
+    /// All the turns it is drawn inside, which a fill may keep out of.
+    pub spin: Spin,
 }
 
 /// The draws of a shape at `rect`: a preset outline, or a freeform's paths (an ink stroke left out
 /// under Review › Hide Ink).
 pub(super) fn shape_draws(rect: Rect, look: &ShapeLook, opts: &DisplayOptions, out: &mut Vec<Draw>) {
-    let ShapeLook { kind, fill, stroke, stroke_width, effects, freeform, extra } = *look;
+    let ShapeLook { kind, fill, stroke, stroke_width, effects, freeform, extra, spin } = *look;
     // Freeforms are painted across the shape's frame, not each path's bounds.
-    let fill = fill.and_then(|f| paint_for(f, rect));
+    let fill = fill.and_then(|f| paint_in(f, rect, spin));
     if kind.is_open() {
         line_draws(rect, kind, stroke, stroke_width, effects, extra, out);
         return;
@@ -262,10 +266,10 @@ pub(super) fn path_stroke_width(width: f32) -> f32 {
     if width.is_finite() && width > 0.0 { width.clamp(0.25, 200.0) } else { 0.75 }
 }
 
-/// Make a filled triangular arrowhead at the last point, in the points' coordinate space.
-/// The last distinct segment supplies its direction; `style` and the stroke width set its size.
-/// Returns `None` if there is no usable final segment. The triangle has no outline, so the path's
-/// cap setting does not affect its appearance.
+/// The arrowhead at the last point, in the points' coordinate space. The last distinct segment
+/// supplies its direction; `style` and the stroke width set its size. Returns `None` if there is no
+/// usable final segment. It has no outline, so the path's cap setting does not affect its
+/// appearance.
 fn path_arrowhead(points: &[(f32, f32)], color: Rgb, stroke_width: f32, style: ArrowStyle) -> Option<Draw> {
     let tip = *points.last()?;
     let (prev_x, prev_y) = points.iter().rev().skip(1).copied().find(|p| *p != tip)?;
@@ -276,16 +280,6 @@ fn path_arrowhead(points: &[(f32, f32)], color: Rgb, stroke_width: f32, style: A
         return None;
     }
     Some(arrowhead(tip, (dx / length, dy / length), stroke_width, style, color))
-}
-
-/// A filled triangular arrowhead with its tip at `tip`, pointing along unit vector `dir`: as long
-/// and as wide as `style` makes it for a `stroke_width` line ([`ArrowStyle::dims`]).
-pub(super) fn arrowhead(tip: (f32, f32), (dx, dy): (f32, f32), stroke_width: f32, style: ArrowStyle, color: Rgb) -> Draw {
-    let (len, wide) = style.dims(stroke_width);
-    let (bx, by) = (tip.0 - dx * len, tip.1 - dy * len);
-    let (nx, ny) = (-dy * wide / 2.0, dx * wide / 2.0);
-    let segs = vec![PathSeg::Move(tip.0, tip.1), PathSeg::Line(bx + nx, by + ny), PathSeg::Line(bx - nx, by - ny), PathSeg::Close];
-    Draw::Path { segs, fill: Some(Paint::solid(color)), stroke: None, stroke_width: 0.0, dash: Vec::new(), cap: Default::default() }
 }
 
 /// A line or connector at `rect` (its unflipped frame: flips are the frame's turn), with its
@@ -357,17 +351,6 @@ fn line_draws(
             out.push(arrowhead(tip, dir, stroke_width, style, color));
         }
     }
-}
-
-/// How far short of an arrowhead's tip a line `stroke_width` wide with `cap` ends stops, so that
-/// none of its stroke shows outside the head (#6767): where the head is as wide as the stroke,
-/// plus what the cap reaches past the end. A head is at least twice as wide as its line, so this
-/// is inside the head; never past its base.
-pub(super) fn arrow_inset(stroke_width: f32, style: ArrowStyle, cap: LineCap) -> f32 {
-    let width = path_stroke_width(stroke_width);
-    let (len, wide) = style.dims(stroke_width);
-    let reach = if cap == LineCap::Flat { 0.0 } else { width / 2.0 };
-    (len * width / wide.max(f32::EPSILON) + reach).clamp(0.0, len)
 }
 
 /// Draw the path `segs` (a line's or connector's, from its start to its end) short of its ends:
@@ -624,33 +607,37 @@ pub(super) fn spun(spin: Spin, rect: Rect, items: Vec<Draw>, out: &mut Vec<Draw>
     }
 }
 
+/// What the objects of a document are drawn with.
+#[derive(Clone, Copy)]
+pub(super) struct ObjectContext<'a> {
+    pub doc: &'a Document,
+    pub opts: &'a DisplayOptions,
+    pub alpha: f32,
+}
+
 /// A picture, shape or group drawn in `rect` (its unturned frame), turned by its own spin about
 /// the rect's centre; a group's members are turned inside it. `outer` is the spin it is already
 /// drawn inside (its group's). Nothing for anything else.
-pub(super) fn object_draws(o: &InlineObject, rect: Rect, outer: Spin, alpha: f32, opts: &DisplayOptions, link: Option<&str>, out: &mut Vec<Draw>) {
+pub(super) fn object_draws(ctx: ObjectContext<'_>, o: &InlineObject, rect: Rect, outer: Spin, link: Option<&str>, out: &mut Vec<Draw>) {
+    let ObjectContext { doc, alpha, opts } = ctx;
     let own = o.frame().map(|(_, _, f)| f.spin()).unwrap_or_default();
     match o {
-        InlineObject::Image { media, crop, alt, fx, .. } => {
-            let alpha = alpha * fx.opacity();
-            let decorative = o.is_decorative();
-            spun(
-                own,
+        InlineObject::Image { media, crop, alt, fx, float, .. } => {
+            let picture = Draw::Image {
                 rect,
-                vec![Draw::Image {
-                    rect,
-                    media: media.clone(),
-                    crop: *crop,
-                    link: link.map(str::to_owned),
-                    alpha,
-                    alt: alt.clone(),
-                    fx: *fx,
-                    decorative,
-                }],
-                out,
-            )
+                media: media.clone(),
+                crop: *crop,
+                link: link.map(str::to_owned),
+                alpha: alpha * fx.opacity(),
+                alt: alt.clone(),
+                fx: *fx,
+                decorative: o.is_decorative(),
+            };
+            spun(own, rect, picture_draws(doc, picture, float.look.as_deref(), own.within(outer)), out)
         }
         InlineObject::Shape { kind, fill, stroke, stroke_width, effects, freeform, extra, .. } => {
-            let effects = effects_in(*effects, own.within(outer));
+            let spin = own.within(outer);
+            let effects = effects_in(*effects, spin);
             let mut items = Vec::new();
             shape_draws(
                 rect,
@@ -662,6 +649,7 @@ pub(super) fn object_draws(o: &InlineObject, rect: Rect, outer: Spin, alpha: f32
                     effects,
                     freeform: freeform.as_deref(),
                     extra,
+                    spin,
                 },
                 opts,
                 &mut items,
@@ -682,7 +670,7 @@ pub(super) fn object_draws(o: &InlineObject, rect: Rect, outer: Spin, alpha: f32
                 if c.frame().is_some_and(|(_, _, f)| f.hidden) {
                     continue;
                 }
-                object_draws(c, Rect::new(x, y, w, h), own.within(outer), alpha, opts, None, &mut members);
+                object_draws(ctx, c, Rect::new(x, y, w, h), own.within(outer), None, &mut members);
             }
             match o.canvas_style() {
                 // A Drawing Canvas: its background and outline, then its members clipped to its

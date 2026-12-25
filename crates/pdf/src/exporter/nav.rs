@@ -3,7 +3,7 @@ use wordcraft_doc::section::NumFormat;
 
 use super::{
     Annotation, ClKind, DocPath, Draw, Exporter, Fit, HashMap, LineEnd, LinkAnnotation, LinkRect, LinkTag, Outline, OutlineNode, Placed, Point,
-    StoryRef, Target, XyzDestination, krilla, write,
+    StoryRef, Target, XyzDestination, clipping, krilla, write,
 };
 
 /// A leading page or column break can be placed separately from the heading.
@@ -119,9 +119,9 @@ impl Exporter<'_> {
                         });
                     }
                 }
-                Draw::Clip { rect, items } => {
-                    let clipped = clip.intersect(bounds(rect));
-                    self.picture_links_in(items, transform, clipped);
+                Draw::Clip { .. } | Draw::Cut { .. } => {
+                    let Some((_, area, items)) = clipping(draw) else { continue };
+                    self.picture_links_in(items, transform, clip.intersect(bounds(&area)));
                 }
                 Draw::Rotated { cx, cy, spin, items } => {
                     self.picture_links_in(items, transform * affine(spin.matrix(*cx, *cy)), clip);

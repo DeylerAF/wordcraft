@@ -17,8 +17,9 @@ fn drawn(name: &str, change: impl Fn(&mut ShapeEffects, &mut ShapeExtra, &mut Op
     let mut extra = ShapeExtra { preset: Some(std::sync::Arc::new(Preset::new(name, &[]).unwrap())), ..Default::default() };
     let mut fill = Some(Fill::solid(FILL));
     change(&mut effects, &mut extra, &mut fill);
-    let look =
-        ShapeLook { kind: ShapeKind::Freeform, fill: fill.as_ref(), stroke: Some(LINE), stroke_width: 2.0, effects, freeform: None, extra: &extra };
+    let (fill, extra) = (fill.as_ref(), &extra);
+    let spin = Default::default();
+    let look = ShapeLook { kind: ShapeKind::Freeform, fill, stroke: Some(LINE), stroke_width: 2.0, effects, freeform: None, extra, spin };
     let mut out = Vec::new();
     shape_draws(RECT, &look, &DisplayOptions::default(), &mut out);
     out

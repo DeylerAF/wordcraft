@@ -1,4 +1,5 @@
-use super::{Rect, Rgb};
+use super::{Rect, Rgb, Spin};
+use wordcraft_doc::effects::Band;
 
 /// How an area is painted: one colour or a gradient (page points), opacities 0..1.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,14 +47,16 @@ impl Paint {
             Paint::Radial { c, r, stops: s } => Paint::Radial { c: *c, r: *r, stops: stops(s) },
         }
     }
-    /// Inset soft-edge paints. Solid bands composite to the fill's target opacity.
-    pub fn soft_bands(&self, radius: f32) -> Vec<(f32, Paint)> {
+    /// Inset soft-edge paints of a shape whose shorter side is `side`. Solid bands composite to the
+    /// fill's target opacity.
+    pub fn soft_bands(&self, radius: f32, side: f32) -> Vec<(Band, Paint)> {
+        let radius = radius.min(side / 2.0).max(0.0);
         match self {
             Paint::Solid(color, alpha) => {
                 let alpha = if alpha.is_finite() { alpha.clamp(0.0, 1.0) } else { 1.0 };
-                wordcraft_doc::effects::bands(-radius, 0.0, alpha).into_iter().map(|(grow, band)| (grow, Paint::Solid(*color, band))).collect()
+                Band::soft(radius, side, alpha).into_iter().map(|band| (band, Paint::Solid(*color, band.alpha))).collect()
             }
-            _ => wordcraft_doc::effects::bands(-radius, 0.0, 1.0).into_iter().map(|(grow, alpha)| (grow, self.faded(alpha))).collect(),
+            _ => Band::soft(radius, side, 1.0).into_iter().map(|band| (band, self.faded(band.alpha))).collect(),
         }
     }
     /// The colour and opacity this paint gives the point (`x`, `y`): stops blended, padded past
@@ -89,7 +92,7 @@ pub fn paint_for(fill: &wordcraft_doc::fill::Fill, frame: Rect) -> Option<Paint>
         Fill::Solid { color, transparency } => return Some(Paint::Solid(color, 1.0 - transparency / 100.0)),
         Fill::Gradient(g) => g,
     };
-    let stops = g.stops.iter().map(|s| (s.pos / 100.0, s.color, 1.0 - s.transparency / 100.0)).collect();
+    let stops = blended(g.stops.iter().map(|s| (s.pos / 100.0, s.color, 1.0 - s.transparency / 100.0)).collect());
     let (cx, cy) = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
     Some(match g.kind {
         GradientKind::Linear { angle, scaled } => {
@@ -112,6 +115,50 @@ pub fn paint_for(fill: &wordcraft_doc::fill::Fill, frame: Rect) -> Option<Paint>
             Paint::Radial { c, r: r.max(0.01), stops }
         }
     })
+}
+
+/// [`paint_for`] for a shape that is drawn turned by `spin` (all the turns it is drawn inside): a
+/// gradient that doesn't turn with its shape (`rotWithShape`) runs in its direction on the page,
+/// across the box that the turned frame covers there.
+pub(super) fn paint_in(fill: &wordcraft_doc::fill::Fill, frame: Rect, spin: Spin) -> Option<Paint> {
+    let stays = matches!(fill, wordcraft_doc::fill::Fill::Gradient(g) if !g.rot_with_shape) && !spin.is_identity();
+    if !stays {
+        return paint_for(fill, frame);
+    }
+    let back = |(x, y): (f32, f32)| spin.unapply(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0, x, y);
+    Some(match paint_for(fill, spin.bounds(frame))? {
+        Paint::Linear { p0, p1, stops } => Paint::Linear { p0: back(p0), p1: back(p1), stops },
+        Paint::Radial { c, r, stops } => Paint::Radial { c: back(c), r, stops },
+        solid => solid,
+    })
+}
+
+/// How far a gradient of two colours has come from the first to the second at each sixteenth of
+/// its way, the colours mixed as light. Measured in Word and in PowerPoint: black to white is 105,
+/// 186 and 238 at its quarters.
+const RAMP: [f32; 17] =
+    [0.0, 0.0205, 0.0469, 0.0878, 0.1431, 0.2143, 0.2989, 0.3972, 0.5, 0.6028, 0.7011, 0.7857, 0.8569, 0.9122, 0.9531, 0.9795, 1.0];
+
+/// The stops of a gradient so that mixing each two evenly, as the painters do, gives the colours
+/// Word draws. It mixes evenly itself when there are more than two, when one isn't at its end, and
+/// when they aren't equally opaque; two colours that share all of the way follow [`RAMP`].
+fn blended(stops: Vec<(f32, Rgb, f32)>) -> Vec<(f32, Rgb, f32)> {
+    let [(from, a, opacity), (to, b, other)] = *stops.as_slice() else { return stops };
+    if from > 0.0 || to < 1.0 || opacity != other || a == b {
+        return stops;
+    }
+    let light = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let mix = |a: u8, b: u8, share: f32| {
+        let v = light(a) + (light(b) - light(a)) * share;
+        let v = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    let steps = (RAMP.len() - 1) as f32;
+    let stop = |(i, &share): (usize, &f32)| (i as f32 / steps, Rgb(mix(a.0, b.0, share), mix(a.1, b.1, share), mix(a.2, b.2, share)), opacity);
+    RAMP.iter().enumerate().map(stop).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

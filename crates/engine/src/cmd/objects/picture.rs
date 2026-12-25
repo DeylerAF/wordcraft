@@ -2,6 +2,7 @@ use super::select::{edit_obj, has_picture, is_shape_or_canvas, obj_size, select_
 use super::{CmdError, CmdResult, InlineObject, Pos, Rgb, Session, Value, Wrap, json, p};
 use wordcraft_doc::para::Float;
 use wordcraft_doc::picfx::PicFx;
+use wordcraft_doc::picture_look::PictureLook as Look;
 
 /// `picture.crop`: the crop, and optionally the new display size, as one edit. With a size, a
 /// floating picture positioned by offsets moves by what the crop on its left/top side on the page
@@ -314,21 +315,6 @@ fn too_large() -> CmdError {
     CmdError::Failed("picture is too large to edit".into())
 }
 
-/// A `w` × `h` bitmap of `fill` for an edit to draw on, refused when the picture it makes would be
-/// too large to draw (two RGBA buffers within the decode budget), before it is allocated (#3611).
-fn canvas(w: u32, h: u32, fill: [u8; 4]) -> Result<image::RgbaImage, CmdError> {
-    if !wordcraft_geom::decode_fits(w, h, wordcraft_geom::MAX_DECODED_BYTES) {
-        return Err(too_large());
-    }
-    Ok(image::RgbaImage::from_pixel(w, h, image::Rgba(fill)))
-}
-
-/// `w` and `h` grown by `pad` on every side, None past `u32`.
-pub(super) fn grown(w: u32, h: u32, pad: u32) -> Option<(u32, u32)> {
-    let twice = pad.checked_mul(2)?;
-    Some((w.checked_add(twice)?, h.checked_add(twice)?))
-}
-
 /// Corrections of a picture's light, each from −100 to 100 and 0 when it is as it was; a negative
 /// `sharpen` softens.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -338,12 +324,12 @@ pub struct PictureLight {
     pub sharpen: f32,
 }
 
-/// What Corrections, Color, Transparency, Artistic Effects, Picture Styles and Picture Border
-/// drew on a picture's bitmap: the bitmap they started from and each of them, so the next one
-/// draws all again from that bitmap instead of over the last result. A second style replaces the
-/// first, as in Word, instead of framing the frame (#2052), and a new brightness keeps the
-/// colours and the transparency the picture has. Kept in [`Session::picture_looks`] under the
-/// media key of the drawn bitmap.
+/// What Corrections, Color, Transparency and Artistic Effects drew on a picture's bitmap: the
+/// bitmap they started from and each of them, so the next one draws all again from that bitmap
+/// instead of over the last result. A second effect replaces the first, as in Word (#2052), and a
+/// new brightness keeps the colours and the transparency the picture has. Kept in
+/// [`Session::picture_looks`] under the media key of the drawn bitmap. (Picture Styles and Picture
+/// Border draw nothing on it: see [`with_look`].)
 #[derive(Clone, Debug, Default)]
 pub struct PictureLook {
     /// The media key of the bitmap before any of them.
@@ -354,8 +340,6 @@ pub struct PictureLook {
     /// Percent; 0 when it is as opaque as it was.
     pub transparency: f32,
     pub effect: Option<String>,
-    pub style: Option<String>,
-    pub border: Option<(Rgb, u32)>,
     /// The drawn bitmap: a media key that names other bytes later (undo then a new picture
     /// reusing the key) is not this look's.
     pub drawn: std::sync::Arc<Vec<u8>>,
@@ -364,12 +348,7 @@ pub struct PictureLook {
 impl PictureLook {
     /// Nothing is drawn on the bitmap.
     pub fn is_plain(&self) -> bool {
-        self.light == PictureLight::default()
-            && self.color.is_none()
-            && self.transparency == 0.0
-            && self.effect.is_none()
-            && self.style.is_none()
-            && self.border.is_none()
+        self.light == PictureLight::default() && self.color.is_none() && self.transparency == 0.0 && self.effect.is_none()
     }
 }
 
@@ -399,8 +378,7 @@ pub(super) fn relook(s: &mut Session, fx: impl Fn(&mut PicFx), change: impl FnOn
     draw_look(s, look, fx)
 }
 
-/// Draw `look` on the selected picture: its light, colours and transparency, then its effect,
-/// style and border.
+/// Draw `look` on the selected picture: its light, colours and transparency, then its effect.
 fn draw_look(s: &mut Session, look: PictureLook, fx: impl Fn(&mut PicFx)) -> CmdResult {
     if look.is_plain() {
         // Nothing left on it: the bitmap as it was.
@@ -422,13 +400,6 @@ fn draw_look(s: &mut Session, look: PictureLook, fx: impl Fn(&mut PicFx)) -> Cmd
         }
         if let Some(e) = &l.effect {
             img = artistic_effect(img, e);
-        }
-        let border = l.border.map(|(c, w)| ([c.0, c.1, c.2, 255], w));
-        if let Some(st) = &l.style {
-            img = picture_style(img, st, border.map(|(c, _)| c))?;
-        }
-        if let Some((c, w)) = border {
-            img = frame(img, w, c)?;
         }
         Ok(img)
     })?;
@@ -500,14 +471,51 @@ pub(super) fn reset(s: &mut Session, _: &Value) -> CmdResult {
     let InlineObject::Image { media, .. } = o else { return Err(CmdError::Disabled("not a picture".into())) };
     let orig = s.originals.get(&media).cloned().unwrap_or(media);
     // Like Word, Reset Picture discards every correction, those read from the file (`fx`:
-    // brightness, contrast, transparency, #1711, #1766) included.
+    // brightness, contrast, transparency, #1711, #1766) included, and with them its line, its
+    // effects and the shape it is cut to.
     with_obj(s, |o| {
-        if let InlineObject::Image { media, crop, fx, .. } = o {
+        if let InlineObject::Image { media, crop, fx, float, .. } = o {
             *media = orig.clone();
             *crop = [0.0; 4];
             *fx = PicFx::default();
+            set_look(float, None);
         }
     })
+}
+
+/// Changes what the selected picture is drawn with besides its pixels: its line, its effects, the
+/// shape it is cut to. `None`: nothing.
+pub(super) fn with_look(s: &mut Session, change: impl Fn(&mut Option<Look>)) -> CmdResult {
+    with_obj(s, |o| {
+        if let InlineObject::Image { float, .. } = o {
+            let mut look = float.look.as_deref().cloned();
+            change(&mut look);
+            set_look(float, look);
+        }
+    })
+}
+
+/// Gives a picture `look` and the room it takes around the picture, as Word's effect extent.
+fn set_look(float: &mut Float, look: Option<Look>) {
+    let look = look.filter(|l| !l.is_plain());
+    float.effect = look.as_ref().map_or([0.0; 4], Look::reach);
+    float.look = look.map(std::sync::Arc::new);
+}
+
+/// `picture.style`: the whole look of the picture, its line included, as Word's gallery (#2052).
+pub(super) fn set_style(s: &mut Session, v: &Value) -> CmdResult {
+    let look = match p::str(v, "style").unwrap_or("simpleFrame") {
+        "none" => None,
+        name => Some(Look::styled(name).ok_or_else(|| CmdError::Params(format!("unknown picture style `{name}`")))?),
+    };
+    each_picture(s, |s| with_look(s, |l| l.clone_from(&look)))
+}
+
+/// `picture.border`: the line around the picture, whose style stays (#2052).
+pub(super) fn set_border(s: &mut Session, v: &Value) -> CmdResult {
+    let color = p::str(v, "color").map(|c| Rgb::parse(c).ok_or_else(|| CmdError::Params("`color`: RRGGBB".into()))).transpose()?;
+    let width = p::f32(v, "width");
+    each_picture(s, |s| with_look(s, |l| l.get_or_insert_default().change_line(color, width)))
 }
 
 fn recolor(img: image::DynamicImage, mode: &str, sat: f32) -> image::DynamicImage {
@@ -621,108 +629,4 @@ fn push_open_runs(stack: &mut Vec<(u32, u32)>, x0: u32, x1: u32, ny: u32, open: 
             xi += 1;
         }
     }
-}
-
-fn frame(img: image::DynamicImage, border: u32, color: [u8; 4]) -> Result<image::DynamicImage, CmdError> {
-    let (w, h) = grown(img.width(), img.height(), border).ok_or_else(too_large)?;
-    let mut out = canvas(w, h, color)?;
-    // Copied, not blended: the frame goes around the picture and never shows through it (#6444).
-    image::imageops::replace(&mut out, &img.to_rgba8(), border as i64, border as i64);
-    Ok(image::DynamicImage::ImageRgba8(out))
-}
-
-/// `p` covering `a` of its pixel (of 255) with `color` covering `b` more of it beside `p`, not
-/// under it: `color` fills what a style left clear and never shows through the picture.
-fn beside(p: image::Rgba<u8>, a: f32, color: [u8; 4], b: f32) -> image::Rgba<u8> {
-    if b <= 0.0 {
-        return p;
-    }
-    let mix = |i: usize| ((p.0[i] as f32 * a + color[i] as f32 * b) / (a + b)).round() as u8;
-    image::Rgba([mix(0), mix(1), mix(2), (a + b).round() as u8])
-}
-
-/// `img` in a picture style. `behind` is the colour of the border that goes around it next, if
-/// one does: it fills what the style cuts away (Rounded, Soft Edge) or adds around the picture
-/// (Shadow), as it did when the border was blended under the whole picture, so no gap opens
-/// between the two. The picture's own clear pixels stay as the style alone draws them (#6444).
-pub(super) fn picture_style(img: image::DynamicImage, style: &str, behind: Option<[u8; 4]>) -> Result<image::DynamicImage, CmdError> {
-    let m = (img.width().max(img.height()) / 40).max(4);
-    Ok(match style {
-        "thickFrame" => frame(frame(img, m * 2, [255, 255, 255, 255])?, m / 2, [40, 40, 40, 255])?,
-        "rounded" | "softEdge" => {
-            let mut rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            let r = (w.min(h) as f32) * if style == "rounded" { 0.12 } else { 0.0 };
-            let feather = if style == "softEdge" { (w.min(h) as f32 * 0.08).max(2.0) } else { 1.5 };
-            for y in 0..h {
-                for x in 0..w {
-                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let dx = (r - fx).max(fx - (w as f32 - r)).max(0.0);
-                    let dy = (r - fy).max(fy - (h as f32 - r)).max(0.0);
-                    let edge = (fx.min(w as f32 - fx)).min(fy.min(h as f32 - fy));
-                    let inside = if r > 0.0 && dx > 0.0 && dy > 0.0 { r - (dx * dx + dy * dy).sqrt() } else { edge };
-                    let k = (inside / feather).clamp(0.0, 1.0);
-                    let p = rgba.get_pixel_mut(x, y);
-                    let own = p.0[3] as f32;
-                    let a = own * k;
-                    p.0[3] = a as u8;
-                    if let Some(c) = behind {
-                        // Only what the style removed of the picture's own alpha: clear stays clear.
-                        *p = beside(*p, a, c, own * (1.0 - k));
-                    }
-                }
-            }
-            image::DynamicImage::ImageRgba8(rgba)
-        }
-        "shadow" => {
-            let (w, h) = (img.width(), img.height());
-            let off = m;
-            let (pw, ph) = grown(w, h, off).ok_or_else(too_large)?;
-            let mut out = canvas(pw, ph, [0, 0, 0, 0])?;
-            // A rectangle of alpha 90 the picture's size, one and a half margins in, blurred. Its
-            // blur is the product of its sides' blurs along each axis, so it is drawn from two
-            // profiles, not by blurring every pixel with a kernel that grows with the picture (#3647).
-            let (sigma, start) = (off as f32 / 2.0, off + off / 2);
-            let (xs, ys) = (blurred_span(pw, start, w, sigma), blurred_span(ph, start, h, sigma));
-            for (x, y, p) in out.enumerate_pixels_mut() {
-                let k = xs.get(x as usize).copied().unwrap_or(0.0) * ys.get(y as usize).copied().unwrap_or(0.0);
-                p.0[3] = (90.0 * k).round() as u8;
-            }
-            image::imageops::overlay(&mut out, &img.to_rgba8(), 0, 0);
-            if let Some(c) = behind {
-                // The margin the shadow falls on, not the picture.
-                for (_, _, p) in out.enumerate_pixels_mut().filter(|(x, y, _)| *x >= w || *y >= h) {
-                    let a = p.0[3] as f32;
-                    *p = beside(*p, a, c, 255.0 - a);
-                }
-            }
-            image::DynamicImage::ImageRgba8(out)
-        }
-        _ => frame(img, m, [255, 255, 255, 255])?,
-    })
-}
-
-/// How much of a span `len` long from `start` covers each of `n` positions once blurred with the
-/// Gaussian `image::imageops::blur` uses for `sigma` (outside the `n` positions counts as clear):
-/// 0 to 1. Each position is one difference of the kernel's running sums.
-fn blurred_span(n: u32, start: u32, len: u32, sigma: f32) -> Vec<f32> {
-    let kernel = gaussian_kernel(sigma);
-    let mut sums = vec![0.0f32];
-    for k in &kernel {
-        sums.push(sums.last().copied().unwrap_or(0.0) + k);
-    }
-    let (size, r) = (kernel.len() as i64, (kernel.len() / 2) as i64);
-    let sum_to = |k: i64| sums.get(k.clamp(0, size) as usize).copied().unwrap_or(0.0);
-    let (start, end) = (i64::from(start), i64::from(start) + i64::from(len));
-    // Position i takes weight k from i + k - r, inside the span for k in [start - i + r, end - i + r).
-    (0..i64::from(n)).map(|i| sum_to(end - i + r) - sum_to(start - i + r)).collect()
-}
-
-/// The normalized kernel `image::imageops::blur` (0.25) uses for `sigma`: odd, about 6.7 σ wide.
-fn gaussian_kernel(sigma: f32) -> Vec<f32> {
-    let size = ((((sigma - 0.8) / 0.3 + 1.0) * 2.0 + 1.0).max(3.0) as usize) | 1;
-    let mean = (size / 2) as f32;
-    let weights: Vec<f32> = (0..size).map(|x| (-0.5 * ((x as f32 - mean) / sigma).powi(2)).exp()).collect();
-    let total: f32 = weights.iter().sum();
-    weights.into_iter().map(|v| v / total).collect()
 }

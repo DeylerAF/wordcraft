@@ -9,6 +9,7 @@ use vello_cpu::kurbo::{self, Affine, BezPath, Shape};
 use vello_cpu::peniko;
 use vello_cpu::{Pixmap, RenderContext, Resources};
 use wordcraft_doc::Document;
+use wordcraft_doc::effects::Band;
 use wordcraft_doc::para::ShapeKind;
 use wordcraft_doc::props::Rgb;
 use wordcraft_fonts::FontDb;
@@ -132,6 +133,9 @@ fn set_paint(ctx: &mut RenderContext, p: &Paint, opts: &RenderOptions) {
     set_paint_inked(ctx, p, |c| opts.ink(c));
 }
 
+/// A gradient's colour and its opacity change each on its own, as Word's do and a PDF's.
+const APART: peniko::InterpolationAlphaSpace = peniko::InterpolationAlphaSpace::Unpremultiplied;
+
 /// [`set_paint`] with each colour passed through `ink` (a dark page's text inking, #1252).
 fn set_paint_inked(ctx: &mut RenderContext, p: &Paint, ink: impl Fn(Rgb) -> Rgb) {
     let stops = |stops: &[(f32, Rgb, f32)]| -> Vec<peniko::ColorStop> {
@@ -140,10 +144,14 @@ fn set_paint_inked(ctx: &mut RenderContext, p: &Paint, ink: impl Fn(Rgb) -> Rgb)
     match p {
         Paint::Solid(c, a) => ctx.set_paint(color(ink(*c), *a)),
         Paint::Linear { p0, p1, stops: s } => ctx.set_paint(
-            peniko::Gradient::new_linear((f64::from(p0.0), f64::from(p0.1)), (f64::from(p1.0), f64::from(p1.1))).with_stops(stops(s).as_slice()),
+            peniko::Gradient::new_linear((f64::from(p0.0), f64::from(p0.1)), (f64::from(p1.0), f64::from(p1.1)))
+                .with_stops(stops(s).as_slice())
+                .with_interpolation_alpha_space(APART),
         ),
         Paint::Radial { c, r, stops: s } => {
-            ctx.set_paint(peniko::Gradient::new_radial((f64::from(c.0), f64::from(c.1)), *r).with_stops(stops(s).as_slice()))
+            let stops = stops(s);
+            let gradient = peniko::Gradient::new_radial((f64::from(c.0), f64::from(c.1)), *r);
+            ctx.set_paint(gradient.with_stops(stops.as_slice()).with_interpolation_alpha_space(APART))
         }
     }
 }
@@ -443,13 +451,12 @@ fn soft_fill_alpha(
     fill: &wordcraft_layout::display::Paint,
     p: wordcraft_geom::Point,
 ) -> f32 {
-    let radius = radius.min(rect.w.min(rect.h) / 2.0).max(0.0);
     let frame = kurbo::Rect::new(rect.x as f64, rect.y as f64, rect.right() as f64, rect.bottom() as f64);
     let point = kurbo::Point::new(p.x as f64, p.y as f64);
     let mut opacity = 0.0;
-    for (grow, paint) in fill.soft_bands(radius) {
-        let inset = frame.inflate(grow as f64, grow as f64);
-        if inset.width() > 0.0 && inset.height() > 0.0 && kurbo::Shape::contains(&shape_path(kind, inset, corner), point) {
+    for (band, paint) in fill.soft_bands(radius, rect.w.min(rect.h)) {
+        let copy = band_path(&band, (kind, corner), frame, band.grow as f64);
+        if copy.is_some_and(|copy| kurbo::Shape::contains(&copy, point)) {
             opacity += (1.0 - opacity) * paint.at(p.x, p.y).1;
         }
     }
@@ -481,6 +488,12 @@ fn blend_backgrounds(items: &[Draw], p: wordcraft_geom::Point, opts: &RenderOpti
                 fill.at(p.x, p.y)
             }
             Draw::Clip { rect, items } if rect.contains(p) => {
+                blend_backgrounds(items, p, opts, bg, depth + 1);
+                continue;
+            }
+            Draw::Cut { segs, items }
+                if kurbo::Shape::contains(&wordcraft_layout::display::seg_path(segs), kurbo::Point::new(p.x as f64, p.y as f64)) =>
+            {
                 blend_backgrounds(items, p, opts, bg, depth + 1);
                 continue;
             }
@@ -697,6 +710,12 @@ fn kurbo_rect(rect: &wordcraft_geom::Rect) -> kurbo::Rect {
     kurbo::Rect::new(rect.x as f64, rect.y as f64, rect.right() as f64, rect.bottom() as f64)
 }
 
+/// The part of `visible` that the box around `path` has in it; `None` when there is none.
+fn cut_area(path: &BezPath, visible: &kurbo::Rect) -> Option<kurbo::Rect> {
+    let area = kurbo::Shape::bounding_box(path);
+    (area.is_finite() && area.overlaps(*visible)).then(|| area.intersect(*visible))
+}
+
 /// Rasterize one display item with `view` mapping its current point coordinates to pixels.
 /// `visible` is a culling area in those point coordinates; nested clips intersect it and turns
 /// transform it into the child's coordinates. Shape and path strokes apply their stored caps,
@@ -727,6 +746,16 @@ fn draw(ctx: &mut RenderContext, doc: &Document, it: &Draw, view: Affine, visibl
             ctx.set_transform(view);
             ctx.push_clip_layer(&r.to_path(0.1));
             let local = r.intersect(*visible);
+            for it in items {
+                draw(ctx, doc, it, view, &local, opts, pass);
+            }
+            ctx.pop_layer();
+        }
+        Draw::Cut { segs, items } => {
+            let path = wordcraft_layout::display::seg_path(segs);
+            let Some(local) = cut_area(&path, visible).filter(|_| path_extent_ok(view, &path)) else { return };
+            ctx.set_transform(view);
+            ctx.push_clip_layer(&path);
             for it in items {
                 draw(ctx, doc, it, view, &local, opts, pass);
             }
@@ -1232,11 +1261,10 @@ fn draw_path(ctx: &mut RenderContext, fr: &Frame, it: &Draw) {
         // Width 0 (or none) is a hairline.
         let w = if stroke_width.is_finite() && *stroke_width > 0.0 { stroke_width.clamp(0.25, 200.0) } else { 0.75 };
         ctx.set_paint(color(fr.opts.ink(*s), 1.0));
-        ctx.set_stroke(
-            kurbo::Stroke::new(w as f64)
-                .with_caps(screen_cap(*cap))
-                .with_dashes(0.0, safe_dashes(dash.iter().map(|v| f64::from(*v)), path_len_bound(&path))),
-        );
+        ctx.set_stroke(kurbo::Stroke::new(w as f64).with_caps(screen_cap(*cap)).with_dashes(
+            f64::from(cap.dash_offset(dash, w, segs.contains(&wordcraft_doc::graphic::PathSeg::Close))),
+            safe_dashes(dash.iter().map(|v| f64::from(*v)), path_len_bound(&path)),
+        ));
         ctx.stroke_path(&path);
     }
 }
@@ -1284,17 +1312,24 @@ struct ShapeGeom {
     stroked: bool,
 }
 
-/// A shape's shadow and glow, behind it: bands of its silhouette grown by `g` points and moved
-/// by `d`, in the current paint. `sw` is the outline's width.
+/// The copy of a shape at `frame` that `band` is, its edges `grow` further out; `None` when nothing
+/// is left of it.
+fn band_path(band: &Band, (kind, corner): (ShapeKind, Option<u32>), frame: kurbo::Rect, grow: f64) -> Option<BezPath> {
+    let r = frame.inflate(grow, grow);
+    let (kind, corner) = band.outline(kind, corner, (r.width() as f32, r.height() as f32));
+    (r.width() > 0.0 && r.height() > 0.0).then(|| shape_path(kind, r, corner))
+}
+
+/// A shape's shadow and glow, behind it: bands of its silhouette moved by `d`, in the current
+/// paint. `sw` is the outline's width.
 fn shape_shadow_and_glow(ctx: &mut RenderContext, fr: &Frame, (geom, sw): (&ShapeGeom, f64), fx: &wordcraft_doc::effects::ShapeEffects) {
     let r = geom.r;
-    let silhouette = |ctx: &mut RenderContext, g: f32, d: kurbo::Vec2| {
-        let g = g as f64;
+    let silhouette = |ctx: &mut RenderContext, band: &Band, d: kurbo::Vec2| {
+        let g = band.grow as f64;
         if geom.can_fill {
             let grow = g + if geom.stroked { sw / 2.0 } else { 0.0 };
-            let rr = r.inflate(grow, grow) + d;
-            if rr.width() > 0.0 && rr.height() > 0.0 {
-                ctx.fill_path(&shape_path(geom.kind, rr, geom.corner));
+            if let Some(copy) = band_path(band, (geom.kind, geom.corner), r + d, grow) {
+                ctx.fill_path(&copy);
             }
         } else if sw + 2.0 * g > 0.05 {
             ctx.set_stroke(kurbo::Stroke::new(sw + 2.0 * g));
@@ -1303,26 +1338,25 @@ fn shape_shadow_and_glow(ctx: &mut RenderContext, fr: &Frame, (geom, sw): (&Shap
     };
     if let Some(sh) = fx.shadow {
         let (dx, dy) = sh.offset();
-        for (g, a) in wordcraft_doc::effects::bands(-sh.blur / 2.0, sh.blur / 2.0, sh.opacity()) {
-            ctx.set_paint(color(fr.opts.ink(sh.color), a));
-            silhouette(ctx, g, kurbo::Vec2::new(dx as f64, dy as f64));
+        for band in sh.bands() {
+            ctx.set_paint(color(fr.opts.ink(sh.color), band.alpha));
+            silhouette(ctx, &band, kurbo::Vec2::new(dx as f64, dy as f64));
         }
     }
     if let Some(gl) = fx.glow {
-        for (g, a) in wordcraft_doc::effects::bands(0.0, gl.size, gl.opacity()) {
-            ctx.set_paint(color(fr.opts.ink(gl.color), a));
-            silhouette(ctx, g, kurbo::Vec2::ZERO);
+        for band in gl.bands() {
+            ctx.set_paint(color(fr.opts.ink(gl.color), band.alpha));
+            silhouette(ctx, &band, kurbo::Vec2::ZERO);
         }
     }
 }
 
 /// Soft edges: the fill fades out toward the outline (which fades with it).
 fn shape_soft_edges(ctx: &mut RenderContext, fr: &Frame, geom: &ShapeGeom, (rad, f): (f32, &Paint)) {
-    for (g, paint) in f.soft_bands(rad) {
-        let rr = geom.r.inflate(g as f64, g as f64);
-        if rr.width() > 0.0 && rr.height() > 0.0 {
+    for (band, paint) in f.soft_bands(rad, geom.r.width().min(geom.r.height()) as f32) {
+        if let Some(copy) = band_path(&band, (geom.kind, geom.corner), geom.r, band.grow as f64) {
             set_paint(ctx, &paint, fr.opts);
-            ctx.fill_path(&shape_path(geom.kind, rr, geom.corner));
+            ctx.fill_path(&copy);
         }
     }
 }
@@ -1339,7 +1373,7 @@ fn draw_shape(ctx: &mut RenderContext, fr: &Frame, it: &Draw) {
         shape_shadow_and_glow(ctx, fr, (&geom, sw), &fx);
     }
     if let (Some(rad), Some(f), true) = (fx.soft_edge, fill, geom.can_fill) {
-        shape_soft_edges(ctx, fr, &geom, (rad.min(rect.w.min(rect.h) / 2.0).max(0.0), f));
+        shape_soft_edges(ctx, fr, &geom, (rad, f));
         return;
     }
     if let Some(f) = fill {
@@ -1347,14 +1381,14 @@ fn draw_shape(ctx: &mut RenderContext, fr: &Frame, it: &Draw) {
         ctx.fill_path(&path);
     }
     if let Some(s) = stroke {
+        // As the PDF exporter strokes it, and as `LineDash::pattern_with_cap` sizes the caps: 0.25
+        // to 200 pt, a non-finite width 0.75 pt.
+        let w = if stroke_width.is_finite() { stroke_width.clamp(0.25, 200.0) } else { 0.75 };
         ctx.set_paint(color(fr.opts.ink(*s), 1.0));
-        ctx.set_stroke(
-            // As the PDF exporter strokes it, and as `LineDash::pattern_with_cap` sizes the caps:
-            // 0.25 to 200 pt, a non-finite width 0.75 pt.
-            kurbo::Stroke::new(if stroke_width.is_finite() { stroke_width.clamp(0.25, 200.0) } else { 0.75 } as f64)
-                .with_caps(screen_cap(*cap))
-                .with_dashes(0.0, safe_dashes(dash.iter().map(|v| f64::from(*v)), path_len_bound(&path))),
-        );
+        ctx.set_stroke(kurbo::Stroke::new(f64::from(w)).with_caps(screen_cap(*cap)).with_dashes(
+            f64::from(cap.dash_offset(dash, w, !kind.is_open())),
+            safe_dashes(dash.iter().map(|v| f64::from(*v)), path_len_bound(&path)),
+        ));
         ctx.stroke_path(&path);
     }
 }
@@ -1408,12 +1442,18 @@ pub fn shape_path(kind: ShapeKind, r: kurbo::Rect, corner: Option<u32>) -> BezPa
     };
     match kind {
         // A freeform is drawn from its own paths; without them, its frame.
-        ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::Freeform => r.to_path(0.1),
+        // (Word goes round a rectangle from its bottom left corner up, which its dashes show.)
+        ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::Freeform => poly(&[(r.x0, r.y1), (r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1)]),
         ShapeKind::RoundedRectangle => {
             let radius = wordcraft_doc::connector::corner_radius(corner, r.width() as f32, r.height() as f32);
             kurbo::RoundedRect::from_rect(r, f64::from(radius)).to_path(0.1)
         }
-        ShapeKind::Ellipse => kurbo::Ellipse::from_rect(r).to_path(0.1),
+        // (And round an ellipse from its left end, up first.)
+        ShapeKind::Ellipse => {
+            let mut p = kurbo::Arc::new(r.center(), r.size().to_vec2() / 2.0, std::f64::consts::PI, std::f64::consts::TAU, 0.0).to_path(0.1);
+            p.close_path();
+            p
+        }
         ShapeKind::FlowchartOr => {
             let mut p = kurbo::Ellipse::from_rect(r).to_path(0.1);
             p.move_to((r.x0, cy));

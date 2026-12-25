@@ -124,15 +124,19 @@ fn freeform_fill_keeps_outline() {
     }
 }
 
+/// The soft edge of a shape fades inwards: next to nothing is left at the outline, half of the
+/// fill's own opacity is reached a little before the radius, and the middle keeps all of it.
 #[test]
 fn soft_edge_target_alpha() {
     for kind in [ShapeKind::Rectangle, ShapeKind::Ellipse] {
-        for (radius, count) in [(3.0, 3.0), (6.0, 4.0)] {
+        for radius in [3.0, 6.0] {
             for (transparency, alpha) in [(0.0, 1.0), (50.0, 0.5), (100.0, 0.0), (f32::NAN, 1.0)] {
                 let effects = ShapeEffects { soft_edge: Some(radius), ..Default::default() };
                 let paints = paints(shape(kind, transparency, effects));
                 close(paints.red_coverage((112.0, 112.0)), alpha);
-                close(paints.red_coverage((101.125, 112.0)), alpha / count);
+                let red = |depth: f64| paints.red_coverage((100.0 + f64::from(radius) * depth, 112.0));
+                assert!(red(0.02) <= alpha * 0.05 + 0.02, "{kind:?} {radius} {alpha}: {} at the outline", red(0.02));
+                assert!(red(0.25) <= alpha / 2.0 && red(1.25) >= alpha / 2.0, "{kind:?} {radius} {alpha}: {} and {}", red(0.25), red(1.25));
                 close(paints.red_coverage((99.0, 112.0)), 0.0);
                 assert!(paints.strokes.is_empty());
             }

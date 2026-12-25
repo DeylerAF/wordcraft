@@ -1,8 +1,9 @@
 use super::glyphs::{Authors, upright_east_asian};
 use super::lines::{LineRender, lines};
-use super::objects::{ShapeLook, effects_in, graphic_draws, object_draws, shape_draws, spun};
+use super::objects::{ObjectContext, ShapeLook, effects_in, graphic_draws, object_draws, shape_draws, spun};
 use super::options::{DisplayOptions, Hidden, MarkupOptions};
 use super::paint::Stroke;
+use super::picture::picture_draws;
 use super::{
     BezPath, Border, BorderStyle, ChangeBar, Document, Draw, HashMap, InlineObject, LineEnd, Page, Placed, Rect, Rgb, Spin, StoryRef, TextDirection,
     Underline,
@@ -256,7 +257,7 @@ fn turned_frame(frames: &[(u32, Rect, Spin)], it: &Placed) -> Option<usize> {
 /// preview, which mustn't show what was behind it (#1010).
 pub fn object_display(doc: &Document, page: &Page, o: &InlineObject, rect: Rect, text_box: Option<u32>, opts: &DisplayOptions) -> Vec<Draw> {
     let mut out = Vec::new();
-    object_draws(o, rect, Spin::default(), 1.0, opts, None, &mut out);
+    object_draws(ObjectContext { doc, opts, alpha: 1.0 }, o, rect, Spin::default(), None, &mut out);
     let Some(id) = text_box else { return out };
     let authors = Authors::new(doc);
     for items in [&page.items, &page.header, &page.footer] {
@@ -513,7 +514,7 @@ fn item_in(doc: &Document, it: &Placed, opts: &DisplayOptions, authors: &Authors
     match it {
         Placed::Fill { rect, color } => out.push(Draw::Fill { rect: *rect, color: *color, alpha, text_bg: false }),
         Placed::Rule { x0, y0, x1, y1, border } => out.push(rule(*x0, *y0, *x1, *y1, border, alpha)),
-        Placed::Image { rect, media, crop, spin, fx, story, path, off } => {
+        Placed::Image { rect, media, crop, spin, fx, look, story, path, off } => {
             let alpha = alpha * fx.opacity();
             // A floating picture keeps its anchor character's link, as an inline picture keeps its
             // run's; a group's members (anchored at the group) and cell pictures carry none. The
@@ -522,16 +523,13 @@ fn item_in(doc: &Document, it: &Placed, opts: &DisplayOptions, authors: &Authors
                 let link = p.props_of_char(*off).link.as_ref().filter(|l| !l.is_empty())?;
                 matches!(p.object_at(*off), Some(InlineObject::Image { .. })).then(|| link.clone())
             });
-            spun(
-                *spin,
-                *rect,
-                vec![Draw::Image { rect: *rect, media: media.clone(), crop: *crop, link, alpha, alt: String::new(), fx: *fx, decorative: false }],
-                out,
-            )
+            let picture = Draw::Image { rect: *rect, media: media.clone(), crop: *crop, link, alpha, alt: String::new(), fx: *fx, decorative: false };
+            spun(*spin, *rect, picture_draws(doc, picture, look.as_deref(), spin.within(outer)), out)
         }
         Placed::Shape { rect, kind, fill, stroke, stroke_width, effects, freeform, spin, extra, .. } => {
             let mut items = Vec::new();
-            let fx = effects_in(*effects, spin.within(outer));
+            let turns = spin.within(outer);
+            let fx = effects_in(*effects, turns);
             shape_draws(
                 *rect,
                 &ShapeLook {
@@ -542,6 +540,7 @@ fn item_in(doc: &Document, it: &Placed, opts: &DisplayOptions, authors: &Authors
                     effects: fx,
                     freeform: freeform.as_deref(),
                     extra,
+                    spin: turns,
                 },
                 opts,
                 &mut items,

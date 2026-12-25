@@ -44,7 +44,7 @@ const STYLES_PART: &str = "word/styles.xml";
 const MAX_SCHEME_BYTES: usize = 64 * 1024;
 /// The most styles whose flags are kept.
 const MAX_STYLES: usize = 10_000;
-const DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+pub(crate) const DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// The theme's format scheme as the file wrote it.

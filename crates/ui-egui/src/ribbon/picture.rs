@@ -112,7 +112,7 @@ pub(super) fn picture_format(row: &mut RibbonRow<'_>, app: &mut WordApp) {
         });
         let border = Button::new(tl!("Border")).icon(IconId::new("borders")).tooltip(tl!("Picture border")).arrangement(Arrangement::Stacked);
         menu_button(ui, border, tl!("Border"), Some("picture.border"), |ui, _| {
-            for (l, w) in [("Thin", 2), ("Medium", 4), ("Thick", 8)] {
+            for (l, w) in [("Thin", 1.0), ("Medium", 2.25), ("Thick", 4.5)] {
                 MenuItem::command(CommandRef::with_params("picture.border", json!({"width": w}))).label(tl!(l)).show(ui);
             }
         });

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use craft_docx::DocxError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use wordcraft_doc::picture_look::PictureLook;
 
 pub(crate) fn convert<T, U>(value: T) -> Result<U, DocxError>
 where
@@ -63,29 +64,32 @@ fn styles_to_shared(styles: &wordcraft_doc::styles::StyleSheet) -> Result<craft_
 // From Shared Model -> WordCraft Document
 // ---------------------------------------------------------------------------
 
-type GraphicCache = HashMap<usize, Arc<wordcraft_doc::graphic::Graphic>>;
+/// What goes along with the parts of a document out of the shared model.
+struct Carried {
+    /// The graphics converted already, by the address of the shared one.
+    graphics: HashMap<usize, Arc<wordcraft_doc::graphic::Graphic>>,
+    /// The looks of the pictures that carry their number, from 1 on ([`crate::looks`]).
+    looks: Vec<Arc<PictureLook>>,
+}
 
-fn blocks_from_shared(source: craft_wordmodel::Blocks, graphics: &mut GraphicCache) -> Result<wordcraft_doc::Blocks, DocxError> {
+fn blocks_from_shared(source: craft_wordmodel::Blocks, carried: &mut Carried) -> Result<wordcraft_doc::Blocks, DocxError> {
     source
         .into_iter()
         .map(|block| {
             let block = Arc::try_unwrap(block).unwrap_or_else(|shared| (*shared).clone());
-            block_value_from_shared(block, graphics).map(Arc::new)
+            block_value_from_shared(block, carried).map(Arc::new)
         })
         .collect()
 }
 
-fn block_value_from_shared(source: craft_wordmodel::Block, graphics: &mut GraphicCache) -> Result<wordcraft_doc::Block, DocxError> {
+fn block_value_from_shared(source: craft_wordmodel::Block, carried: &mut Carried) -> Result<wordcraft_doc::Block, DocxError> {
     match source {
-        craft_wordmodel::Block::Para(paragraph) => paragraph_value_from_shared(paragraph, graphics).map(wordcraft_doc::Block::Para),
-        craft_wordmodel::Block::Table(table) => table_value_from_shared(table, graphics).map(wordcraft_doc::Block::Table),
+        craft_wordmodel::Block::Para(paragraph) => paragraph_value_from_shared(paragraph, carried).map(wordcraft_doc::Block::Para),
+        craft_wordmodel::Block::Table(table) => table_value_from_shared(table, carried).map(wordcraft_doc::Block::Table),
     }
 }
 
-fn paragraph_value_from_shared(
-    source: craft_wordmodel::para::Paragraph,
-    graphics: &mut GraphicCache,
-) -> Result<wordcraft_doc::para::Paragraph, DocxError> {
+fn paragraph_value_from_shared(source: craft_wordmodel::para::Paragraph, carried: &mut Carried) -> Result<wordcraft_doc::para::Paragraph, DocxError> {
     let craft_wordmodel::para::Paragraph { text, runs, props, mark, objects, section, .. } = source;
     let mut paragraph = wordcraft_doc::para::Paragraph::new();
     paragraph.text = text;
@@ -93,14 +97,14 @@ fn paragraph_value_from_shared(
         runs.into_iter().map(|run| Ok(wordcraft_doc::para::Run { len: run.len, props: convert(run.props)? })).collect::<Result<_, DocxError>>()?;
     paragraph.props = convert(props)?;
     paragraph.mark = convert(mark)?;
-    paragraph.objects = objects.into_iter().map(|o| object_value_from_shared(o, graphics)).collect::<Result<_, _>>()?;
+    paragraph.objects = objects.into_iter().map(|o| object_value_from_shared(o, carried)).collect::<Result<_, _>>()?;
     paragraph.section = section.map(|section| convert(*section).map(Box::new)).transpose()?;
     Ok(paragraph)
 }
 
 fn object_value_from_shared(
     source: craft_wordmodel::para::InlineObject,
-    graphics: &mut GraphicCache,
+    carried: &mut Carried,
 ) -> Result<wordcraft_doc::para::InlineObject, DocxError> {
     use craft_wordmodel::para::InlineObject as Source;
     use wordcraft_doc::para::InlineObject as Target;
@@ -111,18 +115,18 @@ fn object_value_from_shared(
             w,
             h,
             alt,
-            float: convert(float)?,
+            float: wordcraft_doc::para::Float { look: look_of(&fx, carried), ..convert(float)? },
             crop,
             fx: convert(fx)?,
             ole: ole.map(|o| convert(Arc::try_unwrap(o).unwrap_or_else(|s| (*s).clone())).map(Arc::new)).transpose()?,
         }),
         Source::Graphic { w, h, alt, float, graphic } => {
             let key = Arc::as_ptr(&graphic) as usize;
-            let graphic = if let Some(cached) = graphics.get(&key) {
+            let graphic = if let Some(cached) = carried.graphics.get(&key) {
                 Arc::clone(cached)
             } else {
                 let converted: Arc<wordcraft_doc::graphic::Graphic> = Arc::new(convert(Arc::try_unwrap(graphic).unwrap_or_else(|s| (*s).clone()))?);
-                graphics.insert(key, Arc::clone(&converted));
+                carried.graphics.insert(key, Arc::clone(&converted));
                 converted
             };
             Ok(Target::Graphic { w, h, alt, float: convert(float)?, graphic })
@@ -133,11 +137,17 @@ fn object_value_from_shared(
             float: convert(float)?,
             ch_w,
             ch_h,
-            children: group_children_from_shared(children, graphics)?,
+            children: group_children_from_shared(children, carried)?,
             canvas: canvas.map(convert).transpose()?,
         }),
         other => convert(other).map(named_shape),
     }
+}
+
+/// The look of the picture with these corrections, whose soft edges are its number.
+fn look_of(fx: &craft_wordmodel::picfx::PicFx, carried: &Carried) -> Option<Arc<PictureLook>> {
+    let place = usize::try_from(fx.soft_edge_emu?).ok()?.checked_sub(1)?;
+    carried.looks.get(place).cloned()
 }
 
 /// A shape whose freeform stands for a preset ([`crate::presets`]) as that preset: the kind
@@ -162,12 +172,12 @@ fn named_shape(mut object: wordcraft_doc::para::InlineObject) -> wordcraft_doc::
 // lean: nested groups are flattened until WordCraft supports them (follow-up issue).
 fn group_children_from_shared(
     children: Vec<craft_wordmodel::para::GroupChild>,
-    graphics: &mut GraphicCache,
+    carried: &mut Carried,
 ) -> Result<Vec<wordcraft_doc::para::GroupChild>, DocxError> {
     let mut out = Vec::with_capacity(children.len());
     for c in children {
         let (x, y) = (c.x, c.y);
-        match object_value_from_shared(c.obj, graphics)? {
+        match object_value_from_shared(c.obj, carried)? {
             wordcraft_doc::para::InlineObject::Group { w, h, ch_w, ch_h, children, .. } => {
                 let (kx, ky) = (if ch_w > 0.0 { w / ch_w } else { 1.0 }, if ch_h > 0.0 { h / ch_h } else { 1.0 });
                 // `children` is already flat: the recursion converted the nested group first.
@@ -179,39 +189,36 @@ fn group_children_from_shared(
     Ok(out)
 }
 
-fn table_value_from_shared(source: craft_wordmodel::table::Table, graphics: &mut GraphicCache) -> Result<wordcraft_doc::table::Table, DocxError> {
+fn table_value_from_shared(source: craft_wordmodel::table::Table, carried: &mut Carried) -> Result<wordcraft_doc::table::Table, DocxError> {
     Ok(wordcraft_doc::table::Table {
         props: convert(source.props)?,
         grid: source.grid,
-        rows: source.rows.into_iter().map(|r| row_value_from_shared(r, graphics)).collect::<Result<_, _>>()?,
+        rows: source.rows.into_iter().map(|r| row_value_from_shared(r, carried)).collect::<Result<_, _>>()?,
         controls: convert(source.controls)?,
     })
 }
 
-fn row_value_from_shared(source: craft_wordmodel::table::Row, graphics: &mut GraphicCache) -> Result<wordcraft_doc::table::Row, DocxError> {
+fn row_value_from_shared(source: craft_wordmodel::table::Row, carried: &mut Carried) -> Result<wordcraft_doc::table::Row, DocxError> {
     Ok(wordcraft_doc::table::Row {
         props: convert(source.props)?,
-        cells: source.cells.into_iter().map(|c| cell_value_from_shared(c, graphics)).collect::<Result<_, _>>()?,
+        cells: source.cells.into_iter().map(|c| cell_value_from_shared(c, carried)).collect::<Result<_, _>>()?,
         controls: convert(source.controls)?,
     })
 }
 
-fn cell_value_from_shared(source: craft_wordmodel::table::Cell, graphics: &mut GraphicCache) -> Result<wordcraft_doc::table::Cell, DocxError> {
+fn cell_value_from_shared(source: craft_wordmodel::table::Cell, carried: &mut Carried) -> Result<wordcraft_doc::table::Cell, DocxError> {
     Ok(wordcraft_doc::table::Cell {
         props: convert(source.props)?,
-        blocks: blocks_from_shared(source.blocks, graphics)?,
+        blocks: blocks_from_shared(source.blocks, carried)?,
         controls: convert(source.controls)?,
     })
 }
 
-fn part_value_from_shared(source: craft_wordmodel::Part, graphics: &mut GraphicCache) -> Result<wordcraft_doc::Part, DocxError> {
-    Ok(wordcraft_doc::Part { kind: convert(source.kind)?, blocks: blocks_from_shared(source.blocks, graphics)?, body: convert(source.body)? })
+fn part_value_from_shared(source: craft_wordmodel::Part, carried: &mut Carried) -> Result<wordcraft_doc::Part, DocxError> {
+    Ok(wordcraft_doc::Part { kind: convert(source.kind)?, blocks: blocks_from_shared(source.blocks, carried)?, body: convert(source.body)? })
 }
 
-fn glossary_value_from_shared(
-    source: craft_wordmodel::BuildingBlock,
-    graphics: &mut GraphicCache,
-) -> Result<wordcraft_doc::BuildingBlock, DocxError> {
+fn glossary_value_from_shared(source: craft_wordmodel::BuildingBlock, carried: &mut Carried) -> Result<wordcraft_doc::BuildingBlock, DocxError> {
     Ok(wordcraft_doc::BuildingBlock {
         name: source.name,
         gallery: source.gallery,
@@ -221,16 +228,13 @@ fn glossary_value_from_shared(
         style: source.style,
         types: source.types,
         behaviors: source.behaviors,
-        blocks: blocks_from_shared(source.blocks, graphics)?,
+        blocks: blocks_from_shared(source.blocks, carried)?,
     })
 }
 
-fn note_separators_from_shared(
-    source: craft_wordmodel::NoteSeparators,
-    graphics: &mut GraphicCache,
-) -> Result<wordcraft_doc::NoteSeparators, DocxError> {
+fn note_separators_from_shared(source: craft_wordmodel::NoteSeparators, carried: &mut Carried) -> Result<wordcraft_doc::NoteSeparators, DocxError> {
     let craft_wordmodel::NoteSeparators { separator, continuation_separator, continuation_notice } = source;
-    let mut blocks = |b: Option<craft_wordmodel::Blocks>| b.map(|b| blocks_from_shared(b, graphics)).transpose();
+    let mut blocks = |b: Option<craft_wordmodel::Blocks>| b.map(|b| blocks_from_shared(b, carried)).transpose();
     Ok(wordcraft_doc::NoteSeparators {
         separator: blocks(separator)?,
         continuation_separator: blocks(continuation_separator)?,
@@ -252,7 +256,13 @@ fn missing_pictures_from_shared(source: craft_wordmodel::MissingPictures) -> Res
 }
 
 /// Converts the shared reader's model without copying the full document or its embedded media.
-pub fn from_shared_model(mut source: craft_wordmodel::Document) -> Result<wordcraft_doc::Document, DocxError> {
+pub fn from_shared_model(source: craft_wordmodel::Document) -> Result<wordcraft_doc::Document, DocxError> {
+    from_shared_marked(source, Vec::new())
+}
+
+/// [`from_shared_model`] of a package whose pictures carry the numbers of these looks
+/// ([`crate::looks`]).
+pub(crate) fn from_shared_marked(mut source: craft_wordmodel::Document, looks: Vec<Arc<PictureLook>>) -> Result<wordcraft_doc::Document, DocxError> {
     let mut fit_state = None;
     let fit_key = source.passthrough.keys().find(|k| k.eq_ignore_ascii_case(crate::fit::PART)).cloned();
     if let Some(key) = fit_key
@@ -284,11 +294,11 @@ pub fn from_shared_model(mut source: craft_wordmodel::Document) -> Result<wordcr
         ..
     } = source;
 
-    let mut graphics = GraphicCache::new();
+    let mut carried = Carried { graphics: HashMap::new(), looks };
     let mut document = wordcraft_doc::Document::new();
-    document.body = blocks_from_shared(body, &mut graphics)?;
+    document.body = blocks_from_shared(body, &mut carried)?;
     document.last_section = convert(last_section)?;
-    document.parts = parts.into_iter().map(|(id, part)| Ok((id, part_value_from_shared(part, &mut graphics)?))).collect::<Result<_, DocxError>>()?;
+    document.parts = parts.into_iter().map(|(id, part)| Ok((id, part_value_from_shared(part, &mut carried)?))).collect::<Result<_, DocxError>>()?;
     document.styles = Arc::new(styles_from_shared((*styles).clone())?);
     document.numbering = Arc::new(convert((*numbering).clone())?);
     document.comments = convert(comments)?;
@@ -300,11 +310,11 @@ pub fn from_shared_model(mut source: craft_wordmodel::Document) -> Result<wordcr
     document.core = convert(core)?;
     document.sources = convert(sources)?;
     document.custom_props = convert(custom_props)?;
-    document.footnote_separators = note_separators_from_shared(footnote_separators, &mut graphics)?;
-    document.endnote_separators = note_separators_from_shared(endnote_separators, &mut graphics)?;
+    document.footnote_separators = note_separators_from_shared(footnote_separators, &mut carried)?;
+    document.endnote_separators = note_separators_from_shared(endnote_separators, &mut carried)?;
     document.media = media;
     document.passthrough = passthrough;
-    document.glossary = glossary.into_iter().map(|g| glossary_value_from_shared(g, &mut graphics)).collect::<Result<_, _>>()?;
+    document.glossary = glossary.into_iter().map(|g| glossary_value_from_shared(g, &mut carried)).collect::<Result<_, _>>()?;
     document.missing_pictures = missing_pictures_from_shared(missing_pictures)?;
     document.fit_state = fit_state;
     Ok(document)
@@ -314,24 +324,29 @@ pub fn from_shared_model(mut source: craft_wordmodel::Document) -> Result<wordcr
 // To Shared Model (from WordCraft Document)
 // ---------------------------------------------------------------------------
 
-/// How the presets the shared model has no kind for go into it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Presets {
-    /// As the freeforms they are drawn as: for the formats that know no presets.
-    Drawn,
-    /// As freeforms that stand for them, which [`crate::presets`] makes presets again in the
-    /// package written from the model.
-    Named,
+/// The number that a picture with this look gets; `None` when there are no more.
+pub(crate) type Number<'a> = &'a dyn Fn(Arc<PictureLook>) -> Option<u32>;
+
+/// How what the shared model has no place for goes into it.
+#[derive(Clone, Copy)]
+enum Marks<'a> {
+    /// Preset shapes as the freeforms they are drawn as, and pictures without their looks: for the
+    /// formats that know neither.
+    Plain,
+    /// Preset shapes as freeforms that stand for them, which [`crate::presets`] makes presets again
+    /// in the package written from the model, and pictures with the numbers of their looks, which
+    /// [`crate::looks`] puts back in it.
+    Marked(Number<'a>),
 }
 
-fn blocks_to_shared(source: &wordcraft_doc::Blocks, presets: Presets) -> Result<craft_wordmodel::Blocks, DocxError> {
-    source.iter().map(|block| block_value_to_shared(block, presets).map(Arc::new)).collect()
+fn blocks_to_shared(source: &wordcraft_doc::Blocks, marks: Marks) -> Result<craft_wordmodel::Blocks, DocxError> {
+    source.iter().map(|block| block_value_to_shared(block, marks).map(Arc::new)).collect()
 }
 
-fn block_value_to_shared(source: &wordcraft_doc::Block, presets: Presets) -> Result<craft_wordmodel::Block, DocxError> {
+fn block_value_to_shared(source: &wordcraft_doc::Block, marks: Marks) -> Result<craft_wordmodel::Block, DocxError> {
     match source {
-        wordcraft_doc::Block::Para(paragraph) => paragraph_value_to_shared(paragraph, presets).map(craft_wordmodel::Block::Para),
-        wordcraft_doc::Block::Table(table) => table_value_to_shared(table, presets).map(craft_wordmodel::Block::Table),
+        wordcraft_doc::Block::Para(paragraph) => paragraph_value_to_shared(paragraph, marks).map(craft_wordmodel::Block::Para),
+        wordcraft_doc::Block::Table(table) => table_value_to_shared(table, marks).map(craft_wordmodel::Block::Table),
     }
 }
 
@@ -368,7 +383,7 @@ fn sanitize_char_props(mut props: wordcraft_doc::CharProps) -> wordcraft_doc::Ch
     props
 }
 
-fn paragraph_value_to_shared(source: &wordcraft_doc::para::Paragraph, presets: Presets) -> Result<craft_wordmodel::para::Paragraph, DocxError> {
+fn paragraph_value_to_shared(source: &wordcraft_doc::para::Paragraph, marks: Marks) -> Result<craft_wordmodel::para::Paragraph, DocxError> {
     let mut paragraph = craft_wordmodel::para::Paragraph::new();
     paragraph.text = source.text.clone();
     paragraph.runs = source
@@ -378,37 +393,45 @@ fn paragraph_value_to_shared(source: &wordcraft_doc::para::Paragraph, presets: P
         .collect::<Result<_, DocxError>>()?;
     paragraph.props = convert(sanitize_para_props(source.props.clone()))?;
     paragraph.mark = convert(sanitize_char_props(source.mark.clone()))?;
-    paragraph.objects = source.objects.iter().map(|o| object_value_to_shared(o, presets)).collect::<Result<_, _>>()?;
+    paragraph.objects = source.objects.iter().map(|o| object_value_to_shared(o, marks)).collect::<Result<_, _>>()?;
     paragraph.section = source.section.as_ref().map(|section| convert_ref(section.as_ref()).map(Box::new)).transpose()?;
     Ok(paragraph)
 }
 
-fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, presets: Presets) -> Result<craft_wordmodel::para::InlineObject, DocxError> {
+fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, marks: Marks) -> Result<craft_wordmodel::para::InlineObject, DocxError> {
     use craft_wordmodel::para::InlineObject as Target;
     use wordcraft_doc::para::InlineObject as Source;
 
     match source {
-        Source::Image { media, w, h, alt, float, crop, fx, ole } => Ok(Target::Image {
-            media: media.clone(),
-            w: finite(*w),
-            h: finite(*h),
-            alt: alt.clone(),
-            float: convert_ref(float)?,
-            crop: [finite(crop[0]), finite(crop[1]), finite(crop[2]), finite(crop[3])],
-            fx: convert_ref(fx)?,
-            ole: ole.as_ref().map(|o| convert_ref(o.as_ref()).map(Arc::new)).transpose()?,
-        }),
+        Source::Image { media, w, h, alt, float, crop, fx, ole } => {
+            let mut float = float.clone();
+            let look = float.look.take();
+            let mut fx: craft_wordmodel::picfx::PicFx = convert_ref(fx)?;
+            if let (Some(look), Marks::Marked(number)) = (look, marks) {
+                fx.soft_edge_emu = number(look);
+            }
+            Ok(Target::Image {
+                media: media.clone(),
+                w: finite(*w),
+                h: finite(*h),
+                alt: alt.clone(),
+                float: convert(float)?,
+                crop: [finite(crop[0]), finite(crop[1]), finite(crop[2]), finite(crop[3])],
+                fx,
+                ole: ole.as_ref().map(|o| convert_ref(o.as_ref()).map(Arc::new)).transpose()?,
+            })
+        }
         Source::Group { w, h, float, ch_w, ch_h, children, canvas } => Ok(Target::Group {
             w: *w,
             h: *h,
             float: convert_ref(float)?,
             ch_w: *ch_w,
             ch_h: *ch_h,
-            children: children.iter().map(|c| group_child_value_to_shared(c, presets)).collect::<Result<_, _>>()?,
+            children: children.iter().map(|c| group_child_value_to_shared(c, marks)).collect::<Result<_, _>>()?,
             canvas: canvas.as_ref().map(convert_ref).transpose()?,
         }),
         Source::Shape { kind: wordcraft_doc::para::ShapeKind::Freeform, w, h, freeform, extra, .. }
-            if presets == Presets::Named && extra.preset.is_some() =>
+            if matches!(marks, Marks::Marked(_)) && extra.preset.is_some() =>
         {
             let alpha = freeform.as_ref().map_or(1.0, |f| f.alpha);
             let named = extra.preset.as_deref().and_then(|p| crate::presets::stand_in(p, *w, *h, alpha));
@@ -422,44 +445,40 @@ fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, presets: P
     }
 }
 
-fn group_child_value_to_shared(source: &wordcraft_doc::para::GroupChild, presets: Presets) -> Result<craft_wordmodel::para::GroupChild, DocxError> {
-    Ok(craft_wordmodel::para::GroupChild { link: None, x: source.x, y: source.y, obj: object_value_to_shared(&source.obj, presets)? })
+fn group_child_value_to_shared(source: &wordcraft_doc::para::GroupChild, marks: Marks) -> Result<craft_wordmodel::para::GroupChild, DocxError> {
+    Ok(craft_wordmodel::para::GroupChild { link: None, x: source.x, y: source.y, obj: object_value_to_shared(&source.obj, marks)? })
 }
 
-fn table_value_to_shared(source: &wordcraft_doc::table::Table, presets: Presets) -> Result<craft_wordmodel::table::Table, DocxError> {
+fn table_value_to_shared(source: &wordcraft_doc::table::Table, marks: Marks) -> Result<craft_wordmodel::table::Table, DocxError> {
     Ok(craft_wordmodel::table::Table {
         props: convert_ref(&source.props)?,
         grid: source.grid.clone(),
-        rows: source.rows.iter().map(|r| row_value_to_shared(r, presets)).collect::<Result<_, _>>()?,
+        rows: source.rows.iter().map(|r| row_value_to_shared(r, marks)).collect::<Result<_, _>>()?,
         controls: convert_ref(&source.controls)?,
     })
 }
 
-fn row_value_to_shared(source: &wordcraft_doc::table::Row, presets: Presets) -> Result<craft_wordmodel::table::Row, DocxError> {
+fn row_value_to_shared(source: &wordcraft_doc::table::Row, marks: Marks) -> Result<craft_wordmodel::table::Row, DocxError> {
     Ok(craft_wordmodel::table::Row {
         props: convert_ref(&source.props)?,
-        cells: source.cells.iter().map(|c| cell_value_to_shared(c, presets)).collect::<Result<_, _>>()?,
+        cells: source.cells.iter().map(|c| cell_value_to_shared(c, marks)).collect::<Result<_, _>>()?,
         controls: convert_ref(&source.controls)?,
     })
 }
 
-fn cell_value_to_shared(source: &wordcraft_doc::table::Cell, presets: Presets) -> Result<craft_wordmodel::table::Cell, DocxError> {
+fn cell_value_to_shared(source: &wordcraft_doc::table::Cell, marks: Marks) -> Result<craft_wordmodel::table::Cell, DocxError> {
     Ok(craft_wordmodel::table::Cell {
         props: convert_ref(&source.props)?,
-        blocks: blocks_to_shared(&source.blocks, presets)?,
+        blocks: blocks_to_shared(&source.blocks, marks)?,
         controls: convert_ref(&source.controls)?,
     })
 }
 
-fn part_value_to_shared(source: &wordcraft_doc::Part, presets: Presets) -> Result<craft_wordmodel::Part, DocxError> {
-    Ok(craft_wordmodel::Part {
-        kind: convert_ref(&source.kind)?,
-        blocks: blocks_to_shared(&source.blocks, presets)?,
-        body: convert_ref(&source.body)?,
-    })
+fn part_value_to_shared(source: &wordcraft_doc::Part, marks: Marks) -> Result<craft_wordmodel::Part, DocxError> {
+    Ok(craft_wordmodel::Part { kind: convert_ref(&source.kind)?, blocks: blocks_to_shared(&source.blocks, marks)?, body: convert_ref(&source.body)? })
 }
 
-fn glossary_value_to_shared(source: &wordcraft_doc::BuildingBlock, presets: Presets) -> Result<craft_wordmodel::BuildingBlock, DocxError> {
+fn glossary_value_to_shared(source: &wordcraft_doc::BuildingBlock, marks: Marks) -> Result<craft_wordmodel::BuildingBlock, DocxError> {
     Ok(craft_wordmodel::BuildingBlock {
         name: source.name.clone(),
         gallery: source.gallery.clone(),
@@ -469,7 +488,7 @@ fn glossary_value_to_shared(source: &wordcraft_doc::BuildingBlock, presets: Pres
         style: source.style.clone(),
         types: source.types.clone(),
         behaviors: source.behaviors.clone(),
-        blocks: blocks_to_shared(&source.blocks, presets)?,
+        blocks: blocks_to_shared(&source.blocks, marks)?,
     })
 }
 
@@ -486,8 +505,8 @@ fn missing_pictures_to_shared(source: &wordcraft_doc::MissingPictures) -> Result
     Ok(target)
 }
 
-fn note_separators_to_shared(source: &wordcraft_doc::NoteSeparators, presets: Presets) -> Result<craft_wordmodel::NoteSeparators, DocxError> {
-    let blocks = |b: &Option<wordcraft_doc::Blocks>| b.as_ref().map(|b| blocks_to_shared(b, presets)).transpose();
+fn note_separators_to_shared(source: &wordcraft_doc::NoteSeparators, marks: Marks) -> Result<craft_wordmodel::NoteSeparators, DocxError> {
+    let blocks = |b: &Option<wordcraft_doc::Blocks>| b.as_ref().map(|b| blocks_to_shared(b, marks)).transpose();
     Ok(craft_wordmodel::NoteSeparators {
         separator: blocks(&source.separator)?,
         continuation_separator: blocks(&source.continuation_separator)?,
@@ -497,20 +516,21 @@ fn note_separators_to_shared(source: &wordcraft_doc::NoteSeparators, presets: Pr
 
 /// Converts a WordCraft document to the shared model for serialization.
 pub fn to_shared_model(source: &wordcraft_doc::Document) -> Result<craft_wordmodel::Document, DocxError> {
-    to_shared(source, Presets::Drawn)
+    to_shared(source, Marks::Plain)
 }
 
-/// Converts a WordCraft document to the shared model for a package whose presets are put back by
-/// name afterwards ([`crate::presets::restore_package`]).
-pub(crate) fn to_shared_with_presets(source: &wordcraft_doc::Document) -> Result<craft_wordmodel::Document, DocxError> {
-    to_shared(source, Presets::Named)
+/// Converts a WordCraft document to the shared model for a package whose preset shapes and picture
+/// looks are put back afterwards ([`crate::presets::restore_package`],
+/// [`crate::looks::restore_package`]); `number` keeps each look.
+pub(crate) fn to_shared_marked(source: &wordcraft_doc::Document, number: Number) -> Result<craft_wordmodel::Document, DocxError> {
+    to_shared(source, Marks::Marked(number))
 }
 
-fn to_shared(source: &wordcraft_doc::Document, presets: Presets) -> Result<craft_wordmodel::Document, DocxError> {
+fn to_shared(source: &wordcraft_doc::Document, marks: Marks) -> Result<craft_wordmodel::Document, DocxError> {
     let mut document = craft_wordmodel::Document::new();
-    document.body = blocks_to_shared(&source.body, presets)?;
+    document.body = blocks_to_shared(&source.body, marks)?;
     document.last_section = convert_ref(&source.last_section)?;
-    document.parts = source.parts.iter().map(|(&id, part)| Ok((id, part_value_to_shared(part, presets)?))).collect::<Result<_, DocxError>>()?;
+    document.parts = source.parts.iter().map(|(&id, part)| Ok((id, part_value_to_shared(part, marks)?))).collect::<Result<_, DocxError>>()?;
     document.styles = Arc::new(styles_to_shared(source.styles.as_ref())?);
     document.numbering = Arc::new(convert_ref(source.numbering.as_ref())?);
     document.comments = convert_ref(&source.comments)?;
@@ -519,11 +539,11 @@ fn to_shared(source: &wordcraft_doc::Document, presets: Presets) -> Result<craft
     document.core = convert_ref(&source.core)?;
     document.sources = convert_ref(&source.sources)?;
     document.custom_props = convert_ref(&source.custom_props)?;
-    document.footnote_separators = note_separators_to_shared(&source.footnote_separators, presets)?;
-    document.endnote_separators = note_separators_to_shared(&source.endnote_separators, presets)?;
+    document.footnote_separators = note_separators_to_shared(&source.footnote_separators, marks)?;
+    document.endnote_separators = note_separators_to_shared(&source.endnote_separators, marks)?;
     document.media = source.media.clone();
     document.passthrough = source.passthrough.clone();
-    document.glossary = source.glossary.iter().map(|g| glossary_value_to_shared(g, presets)).collect::<Result<_, _>>()?;
+    document.glossary = source.glossary.iter().map(|g| glossary_value_to_shared(g, marks)).collect::<Result<_, _>>()?;
     document.missing_pictures = missing_pictures_to_shared(&source.missing_pictures)?;
 
     // Handle fit_state preservation through custom XML passthrough
