@@ -7,8 +7,8 @@ use super::properties::{
 };
 use super::toc::{heading_style_level, update_toc};
 use super::{
-    Block, CharProps, CmdError, CmdResult, FieldCode, InlineObject, NumFormat, Paragraph, Path, Pos, Selection, Session, StoryRef, Value, p,
-    sel_result,
+    Block, CharProps, CmdError, CmdResult, FieldCode, InlineObject, NumFormat, Paragraph, PartKind, Path, Pos, Selection, Session, StoryRef, Value,
+    p, sel_result,
 };
 
 /// The `\*` format switch value for a caption's number format (OOXML names work too).
@@ -406,6 +406,66 @@ pub(crate) fn output_fields_with(doc: &wordcraft_doc::Document, ref_error: &str)
         apply_results(out.get_or_insert_with(|| doc.clone()), refs).ok()?;
     }
     out
+}
+
+/// Whether `instr` is a field that tells where it stands among the pages.
+fn is_page_field(instr: &str) -> bool {
+    matches!(wordcraft_layout::fields::field_name(instr).as_str(), "PAGE" | "NUMPAGES" | "SECTIONPAGES" | "SECTION")
+}
+
+/// The unlocked page fields outside headers and footers, each with its place. Word counts those of
+/// headers and footers again when it opens a file, and of the others shows the text it finds there.
+fn page_fields(doc: &wordcraft_doc::Document) -> Vec<(Pos, usize, String)> {
+    let parts = doc.parts.iter().filter(|(_, part)| !matches!(part.kind, PartKind::Header | PartKind::Footer));
+    let mut out = Vec::new();
+    for story in std::iter::once(StoryRef::Body).chain(parts.map(|(id, _)| StoryRef::Part(*id))) {
+        for path in doc.para_paths(story) {
+            let Some(p) = doc.para(story, &path).filter(|p| !p.objects.is_empty()) else { continue };
+            for (k, (off, o)) in p.objects_with_offsets().enumerate() {
+                if let InlineObject::Field { instr, locked: false, .. } = o
+                    && is_page_field(instr)
+                {
+                    out.push((Pos { story, path: path.clone(), off }, k, instr.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The document to save, with what its page fields show in the text now: `copy` or, when that is
+/// needed for them, one of the session's own. `None` still means the document as it is.
+pub(crate) fn with_page_results(s: &mut Session, copy: Option<wordcraft_doc::Document>) -> Option<wordcraft_doc::Document> {
+    let fields = page_fields(&s.doc);
+    if fields.is_empty() {
+        return copy;
+    }
+    let (layout, formats) = (s.page_layout(), page_formats(s));
+    let section_pages = layout.section_pages(&s.doc);
+    let ends: Vec<usize> = s.doc.sections().iter().map(|(end, _)| *end).collect();
+    let shown = |(pos, k, instr): (Pos, usize, String)| {
+        let (page, number, page_format) = page_at(&layout, &formats, &pos)?;
+        // The section of the paragraph, which can share its page with another one.
+        let section = match (pos.story, pos.path.0.first()) {
+            (StoryRef::Body, Some(block)) => ends.partition_point(|end| *end < *block as usize),
+            _ => layout.pages.get(page)?.section,
+        };
+        let (n, format) = match wordcraft_layout::fields::field_name(&instr).as_str() {
+            "PAGE" => (number, page_format),
+            "NUMPAGES" => (u32::try_from(layout.pages.len()).ok()?, NumFormat::Decimal),
+            "SECTIONPAGES" => (*section_pages.get(section)?, NumFormat::Decimal),
+            _ => (u32::try_from(section).ok()?.saturating_add(1), NumFormat::Decimal),
+        };
+        let format = wordcraft_layout::fields::format_switch(&instr).unwrap_or(format);
+        Some((pos.story, pos.path, k, wordcraft_layout::fields::field_number(&instr, format, n)))
+    };
+    let results = changed(&s.doc, fields.into_iter().filter_map(shown).collect());
+    if results.is_empty() {
+        return copy;
+    }
+    let mut doc = copy.unwrap_or_else(|| s.doc.clone());
+    apply_results(&mut doc, results).ok()?;
+    Some(doc)
 }
 
 /// Whether `instr` has the one-letter switch `\sw`, also run together with another (`\p\h`).

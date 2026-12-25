@@ -213,7 +213,7 @@ pub(crate) fn has_total_fields(p: &Paragraph) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Totals {
     pub(crate) pages: u32,
-    sections: Vec<u32>,
+    pub(crate) sections: Vec<u32>,
 }
 
 impl Totals {

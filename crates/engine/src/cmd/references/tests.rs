@@ -1765,3 +1765,39 @@ fn one_update_gives_a_list_below_a_growing_contents_table_its_final_pages() {
     let page = page_label(&mut s, &Pos { story: StoryRef::Body, path: caption, off: 0 });
     assert_eq!(entry, format!("Figure 1: Kiln\t{page}"));
 }
+
+/// Word shows the text a file has for a page field in the text until somebody updates it.
+#[test]
+fn a_saved_file_says_what_the_page_fields_in_its_text_show() {
+    let mut s = Session::new(wordcraft_doc::Document::new());
+    let field = |s: &mut Session, instr: &str| s.run("insert.field", &json!({"instr": instr})).unwrap();
+    for instr in ["PAGE", "NUMPAGES", "SECTION", "SECTIONPAGES"] {
+        field(&mut s, instr);
+    }
+    s.run("layout.break", &json!({"kind": "nextPage"})).unwrap();
+    s.run("insert.pageBreak", &json!({})).unwrap();
+    for instr in ["PAGE \\* ROMAN", "NUMPAGES", "SECTION", "SECTIONPAGES"] {
+        field(&mut s, instr);
+    }
+    // One that is locked keeps what it says.
+    field(&mut s, "NUMPAGES \\* MERGEFORMAT");
+    let last = s.sel.focus.clone();
+    for o in &mut s.doc.para_mut(last.story, &last.path).unwrap().objects {
+        if let InlineObject::Field { instr, result, locked, .. } = o
+            && instr.contains("MERGEFORMAT")
+        {
+            (*result, *locked) = ("7".into(), true);
+        }
+    }
+    let before = fields(&s);
+    let dir = std::env::temp_dir().join(format!("wordcraft-page-results-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pages.docx");
+    s.run("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(s.layout().pages.len(), 3);
+    assert_eq!(fields(&s), before, "the document itself stays as it is");
+    let back = Session::new(wordcraft_docx::read(&std::fs::read(&path).unwrap()).unwrap());
+    std::fs::remove_dir_all(&dir).unwrap();
+    let shown: Vec<String> = fields(&back).into_iter().map(|(_, result)| result).collect();
+    assert_eq!(shown, ["1", "3", "1", "1", "III", "3", "2", "2", "7"]);
+}

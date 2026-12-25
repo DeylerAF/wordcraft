@@ -348,6 +348,13 @@ pub struct DocLayout {
     pub text_boxes: usize,
 }
 
+impl DocLayout {
+    /// How many pages each section of `doc` is on, as `SECTIONPAGES` counts them.
+    pub fn section_pages(&self, doc: &Document) -> Vec<u32> {
+        cache::Totals::of(&self.pages, &doc.sections()).sections
+    }
+}
+
 /// Lay out the whole document.
 pub fn layout(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions) -> DocLayout {
     #[cfg(test)]
