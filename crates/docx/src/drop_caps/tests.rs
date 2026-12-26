@@ -162,6 +162,18 @@ fn letters_of_several_looks_keep_each_its_own() {
     }
 }
 
+/// What a look was before a tracked change is the last thing in it.
+#[test]
+fn the_look_of_a_letter_has_its_parts_in_their_order() {
+    let change = r#"<w:rPrChange w:id="1" w:author="Someone" w:date="2026-01-01T00:00:00Z"><w:rPr/></w:rPrChange>"#;
+    let letter = format!(r#"<w:r><w:rPr><w:position w:val="-10"/><w:sz w:val="115"/>{change}</w:rPr><w:t>O</w:t></w:r>"#);
+    let bytes = framed(&letter, "<w:r><w:t>nce upon a time</w:t></w:r>");
+    let root = markup(&crate::write(&crate::read(&bytes).unwrap()).unwrap(), "word/document.xml");
+    let p = root.find_all("w:p").find(|p| p.find("w:framePr").is_some()).unwrap();
+    let names: Vec<&str> = letters(p).elements().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["w:position", "w:sz", "w:szCs", "w:rPrChange"]);
+}
+
 /// The letters behind the first one where their run is not one of the paragraph's own: in the text, in its size.
 #[test]
 fn letters_in_a_link_of_their_own_stay_in_the_text() {

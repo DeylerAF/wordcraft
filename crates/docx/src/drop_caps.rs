@@ -219,7 +219,7 @@ fn has_text_of(run: &El, sign: char) -> bool {
 
 /// Gives the run of `sign` the letters it stands for, of their size and in their place.
 fn enlarge_run(run: &mut El, sign: char, cap: &DropCap) {
-    const BEHIND: [&str; 13] = [
+    const BEHIND: [&str; 15] = [
         "w:highlight",
         "w:u",
         "w:effect",
@@ -233,6 +233,8 @@ fn enlarge_run(run: &mut El, sign: char, cap: &DropCap) {
         "w:lang",
         "w:eastAsianLayout",
         "w:specVanish",
+        "w:oMath",
+        "w:rPrChange",
     ];
     let half = |points: f32| (points * 2.0).round() as i64;
     let size = cap.size.map(|size| half(size).clamp(2, 3276));
