@@ -182,14 +182,12 @@ fn list_indents(rp: &mut ResolvedPara, p: &Paragraph, env: &ParaEnv) {
 }
 
 /// How much of the text is a drop cap, in bytes: its first letter, or as many as the file says,
-/// with more text behind them.
+/// with the marks among them and more text behind them.
 fn drop_cap_len(p: &Paragraph, rp: &ResolvedPara) -> usize {
     if rp.drop_cap == 0 {
         return 0;
     }
-    let most = rp.drop_cap_letter.as_ref().map_or(1, |l| usize::from(l.letters));
-    let letters = p.text.chars().take(most).take_while(|c| !matches!(*c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r' | ' '));
-    Some(letters.map(char::len_utf8).sum()).filter(|len| *len < p.text.len()).unwrap_or(0)
+    p.drop_cap_letters(rp.drop_cap_letter.as_ref()).map_or(0, |(len, _)| len)
 }
 
 /// A field's result with the link of the reference it makes, if its run has none.
@@ -315,7 +313,7 @@ impl<'a> Shaped<'a> {
     }
 
     /// Drop cap: the letters at the beginning, of the size the file gives them or sized to their
-    /// lines. Returns how much of the run's text they took.
+    /// lines, and the marks among them. Returns how much of the run's text they took.
     fn drop_cap_letters(&mut self, cx: &Cx, (rc, props): (&Arc<ResolvedChar>, &CharProps), run: &std::ops::Range<usize>) -> usize {
         let rp = cx.rp;
         if run.start >= cx.drop_cap {
@@ -324,9 +322,19 @@ impl<'a> Shaped<'a> {
         let own = rp.drop_cap_letter.as_ref();
         let text = cx.p.text.get(..cx.drop_cap).unwrap_or("");
         let rtl = text.chars().find_map(strong_rtl).unwrap_or(rp.bidi);
-        let mut done = run.start;
+        // (A mark among the letters is where it is in the text, and takes no room.)
+        let marks = |shaped: &mut Self, range: std::ops::Range<usize>| {
+            for (i, c) in text.get(range.clone()).unwrap_or("").char_indices() {
+                let style = shaped.b.style(rc, None, false, false);
+                let at = range.start + i;
+                shaped.special(cx, c, Slot { start: at, end: at + c.len_utf8(), style, g: shaped.b.glyphs.len() as u32 }, (rc, props));
+            }
+        };
+        let (mut done, end) = (run.start, run.end.min(cx.drop_cap));
+        let hanging = self.drop_cap.is_some();
         for piece in cx.p.letters_alike(cx.drop_cap, own).into_iter().filter(|piece| piece.range.start >= run.start && piece.range.end <= run.end) {
             let Some(letters) = text.get(piece.range.clone()) else { continue };
+            marks(self, done..piece.range.start);
             let mut big = (**rc).clone();
             if let Some(f) = rp.drop_cap_font.as_ref().filter(|_| piece.in_font) {
                 big.font = f.clone();
@@ -344,7 +352,9 @@ impl<'a> Shaped<'a> {
                 },
                 (None, Some(own)) if own.size > 0.0 => own.size.clamp(1.0, 1638.0),
                 _ => {
-                    let text = Arc::new(shown(rc));
+                    // As high as their lines, which are of the text behind them, whatever size the letters have in it.
+                    let behind = cx.res.char(cx.p.props_of_char(cx.p.first_of_text(cx.drop_cap)));
+                    let text = Arc::new(shown(&behind));
                     // `clamp` would panic here when the text itself is larger than 1000 pt.
                     self.drop_cap_size(rp, &text, &shown(&big)).min(1000.0).max(text.size)
                 }
@@ -355,11 +365,15 @@ impl<'a> Shaped<'a> {
             self.hang_letters(letters, piece.range.start, &Arc::new(big), rtl, if raise.is_finite() { raise } else { 0.0 });
             done = piece.range.end;
         }
-        // Dropped: the first lines step aside by the letters and their distance from the text.
-        // In margin: they keep their indent and the letters hang left of them.
-        let indent = if rp.drop_cap_margin { 0.0 } else { self.drop_cap_w + rp.drop_cap_distance };
-        self.drop_cap = Some((self.b.clusters.len(), rp.drop_cap, indent));
-        done - run.start
+        marks(self, done..end);
+        // (Marks alone are none: the letters can be in the run behind them, or not be shown.)
+        if hanging || done > run.start {
+            // Dropped: the first lines step aside by the letters and their distance from the text.
+            // In margin: they keep their indent and the letters hang left of them.
+            let indent = if rp.drop_cap_margin { 0.0 } else { self.drop_cap_w + rp.drop_cap_distance };
+            self.drop_cap = Some((self.b.clusters.len(), rp.drop_cap, indent));
+        }
+        end - run.start
     }
 
     /// Shapes letters that hang beside the text, one after another and after those that hang there
@@ -405,8 +419,8 @@ impl<'a> Shaped<'a> {
         match c {
             '\t' => self.push(slot, ClKind::Tab, 0.0, 0.0),
             LINE_BREAK | '\r' => self.push(slot, ClKind::LineBreak, 0.0, 0.0),
-            // Word ignores explicit page breaks in cells, preserving their source offsets.
-            PAGE_BREAK if cx.env.table.is_some() => self.push(slot, ClKind::Marker, 0.0, 0.0),
+            // Word ignores explicit page breaks in cells and in text frames, preserving their source offsets.
+            PAGE_BREAK if cx.env.table.is_some() || cx.rp.frame.is_some() => self.push(slot, ClKind::Marker, 0.0, 0.0),
             PAGE_BREAK => self.push(slot, ClKind::PageBreak, 0.0, 0.0),
             // The paragraph's own break before it, which the flow makes.
             COLUMN_BREAK if slot.start == 0 && starts_column(cx.env.doc, cx.p) => self.push(slot, ClKind::Marker, 0.0, 0.0),
@@ -890,6 +904,8 @@ pub(crate) fn layout_para_in(p: &Paragraph, env: &ParaEnv, db: &wordcraft_fonts:
         hyph_after: Vec::new(),
         bidi_levels: b.levels,
         drop_cap_w,
+        drop_cap_cut: None,
+        cut: None,
         maths,
         check_boxes,
         text_objects,

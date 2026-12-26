@@ -5,6 +5,7 @@ use super::ctx::{Ctx, Pass, with_pct_base};
 use super::fields::{BOOKMARK_NOT_DEFINED, BookmarkPages};
 use super::floats::{EarlyFloats, WrapArea, early_covered, left_out_objects};
 use super::flow::{OutlinePass, place_outline_para, place_para};
+use super::frames::{self, Frames};
 use super::headers::{
     HfLinks, bookmark_names, bookmark_pages, headers_footers, headers_footers_refer_to_pages, marks_key, mirror_even_pages, section_side,
 };
@@ -119,10 +120,11 @@ fn new_ctx<'a>(
         mirror: false,
         table_keys: Vec::new(),
         fitted: HashMap::new(),
-        header_tables: HashMap::new(),
-        footer_wraps: HashMap::new(),
+        header_areas: HashMap::new(),
+        footer_areas: HashMap::new(),
         pin: None,
         floats_above: HashMap::new(),
+        frames: Frames::new(doc),
         hf: Arc::new(HfLinks::new(doc.sections())),
         alphas: Default::default(),
         header_repeats: 0,
@@ -661,6 +663,7 @@ pub(crate) fn layout_pass(
     let mode = Mode::of(opts.view);
     ctx.mirror = doc.settings.mirror_margins && !mode.reflow;
     (ctx.stacked_marks, ctx.quiet_marks) = section_marks(doc, opts, sections);
+    frames::find(&mut ctx);
     let outline = (opts.view == ViewMode::Outline).then(|| OutlinePass::new(doc, opts.outline.clone().unwrap_or_default()));
     let default_sect = SectionProps::default();
     let first_sect = sections.first().map_or(&default_sect, |(_, s)| *s);
@@ -827,7 +830,7 @@ fn balance_pass<'a>(
     ctx: &mut Ctx,
     pb: &mut PageBuilder<'a>,
     snap: &Snap<'a>,
-    (first, end): (usize, usize),
+    blocks: (usize, usize),
     (page, top, h): (usize, f32, f32),
     body_top: f32,
 ) -> bool {
@@ -836,6 +839,15 @@ fn balance_pass<'a>(
     pb.relaxed = relaxed;
     pb.balance = Some((page, h));
     pb.cap_columns();
+    // Spilled onto another page: too short (and no need to lay out the rest).
+    place_again(ctx, pb, blocks, body_top, |pb| pb.pages.len() > page + 1);
+    pb.balance = None;
+    pb.cap_columns();
+    pb.pages.len() == page + 1 && pb.content_bottom <= top + h + 0.5
+}
+
+/// Place blocks `first..end` again, until `enough` after one of them.
+fn place_again(ctx: &mut Ctx, pb: &mut PageBuilder, (first, end): (usize, usize), body_top: f32, enough: impl Fn(&PageBuilder) -> bool) {
     for block in first..end {
         match ctx.doc.body.get(block).map(|b| &**b) {
             Some(Block::Para(p)) => place_para(ctx, pb, p, block, body_top),
@@ -843,14 +855,10 @@ fn balance_pass<'a>(
             None => break,
         }
         after_block(ctx, block);
-        // Spilled onto another page: too short (and no need to lay out the rest).
-        if pb.pages.len() > page + 1 {
+        if enough(pb) {
             break;
         }
     }
-    pb.balance = None;
-    pb.cap_columns();
-    pb.pages.len() == page + 1 && pb.content_bottom <= top + h + 0.5
 }
 
 /// Balancing lays out at most this many pages again per pass (a block reaching the last page
@@ -930,8 +938,16 @@ fn balance_columns<'a>(ctx: &mut Ctx, pb: &mut PageBuilder<'a>, blocks: (usize, 
     if !fits {
         thrown = discard(ctx);
         pb.relaxed = true;
-        pass(ctx, pb, full);
+        fits = pass(ctx, pb, full);
         pb.relaxed = false;
+    }
+    // Even that can spill where the first layout did not (a footnote or a floating object that
+    // settles elsewhere). A pass stops there, so the blocks after it would be missing: lay all of
+    // them out as they were at first, unbalanced.
+    if !fits {
+        thrown = discard(ctx);
+        snap.restore(pb, ctx);
+        place_again(ctx, pb, blocks, body_top, |_| false);
     }
     thrown
 }

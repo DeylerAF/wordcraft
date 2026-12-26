@@ -11,6 +11,7 @@ use crate::display::Paint;
 use wordcraft_doc::Paragraph;
 use wordcraft_doc::graphic::PathSeg;
 use wordcraft_doc::para::ShapeKind;
+use wordcraft_doc::props::LineSpacing;
 
 /// Append display items for the half-open line range `l0..l1` of a laid-out paragraph.
 /// `(x, y)` positions the paragraph's left origin and the first selected line's top; later lines
@@ -61,6 +62,9 @@ pub(super) fn lines(input: LineRender<'_, '_, '_>, out: &mut Vec<Draw>) {
     let LineRender { doc, story, path, pl, range, origin: (x, y), opts, authors, alpha, down } = input;
     let (l0, l1) = (range.start, range.end);
     let Some(first) = pl.lines.get(l0) else { return };
+    let from = out.len();
+    // Where the line at the paragraph's top is.
+    let y = y - first.top;
     let para = doc.para(story, path);
     // Inside a text box whose shape style gives its text a colour, that is what automatic means.
     let auto = match story {
@@ -69,14 +73,21 @@ pub(super) fn lines(input: LineRender<'_, '_, '_>, out: &mut Vec<Draw>) {
     };
     for li in l0..l1 {
         let Some(line) = pl.lines.get(li) else { continue };
-        let top = y + (line.top - first.top);
+        let top = y + line.top;
         let base = top + (line.baseline - line.top);
         let bottom = top + line.height;
         let ctx = LineContext { doc, story, path, pl, para, line, li, x, top, base, bottom, opts, authors, alpha, down, auto };
         comment_backgrounds(&ctx, out);
         character_backgrounds(&ctx, out);
         draw_label_and_hyphen(&ctx, out);
-        draw_glyph_runs(&ctx, out);
+        let letters = pl.drop_cap.zip(pl.drop_cap_cut).filter(|_| li == 0).map(|((n, ..), cut)| (n.min(line.c1), cut));
+        let text = letters.map_or(line.c0, |(n, _)| n);
+        if let Some((_, cut)) = letters {
+            let mut items = Vec::new();
+            draw_glyph_runs(&ctx, line.c0..text, &mut items);
+            out.push(Draw::Clip { rect: Rect::new(x + cut.x, y + cut.y, cut.w, cut.h), items });
+        }
+        draw_glyph_runs(&ctx, text..line.c1, out);
         proofing_marks(&ctx, out);
         tab_leaders(&ctx, out);
         inline_objects(&ctx, out);
@@ -84,19 +95,24 @@ pub(super) fn lines(input: LineRender<'_, '_, '_>, out: &mut Vec<Draw>) {
         draw_rubies(&ctx, out);
         formatting_marks(&ctx, out);
     }
+    if let Some(cut) = pl.cut.filter(|_| out.len() > from) {
+        let items = out.split_off(from);
+        out.push(Draw::Clip { rect: Rect::new(x + cut.x, y + cut.y, cut.w, cut.h), items });
+    }
 }
 
 fn collect_glyph_run(
     ctx: &LineContext<'_, '_, '_>,
-    start: usize,
+    range: std::ops::Range<usize>,
     style_index: u32,
     style: &crate::para::StyleRun,
 ) -> (usize, Vec<(u32, f32, f32)>, String, Vec<std::ops::Range<usize>>) {
     let (pl, para, line, x, base) = (ctx.pl, ctx.para, ctx.line, ctx.x, ctx.base);
     let si = style_index;
     let st = style;
+    let (start, end) = (range.start, range.end.min(pl.clusters.len()));
     let mut k = start;
-    let run = pl.clusters.get(start..line.c1.min(pl.clusters.len())).unwrap_or_default();
+    let run = pl.clusters.get(start..end).unwrap_or_default();
     let (n_glyphs, n_bytes) = run
         .iter()
         .take_while(|cluster| cluster.style == si)
@@ -110,7 +126,7 @@ fn collect_glyph_run(
     let symbol_font = wordcraft_doc::symbol_fonts::is_symbol_font(&st.rc.font);
     // On a bidirectional line a run also ends where the direction does, so each piece reads one way.
     let level = |k: usize| k.checked_sub(line.c0).and_then(|i| line.vis.get(i)).map(|v| v.level);
-    while k < line.c1 {
+    while k < end {
         let Some(c) = pl.clusters.get(k) else { break };
         if c.style != si || level(k) != level(start) {
             break;
@@ -189,11 +205,12 @@ fn collect_glyph_run(
     (k, glyphs, text, ranges)
 }
 
-fn draw_glyph_runs(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
+/// Draw the text of the clusters `range` of the line.
+fn draw_glyph_runs(ctx: &LineContext<'_, '_, '_>, range: std::ops::Range<usize>, out: &mut Vec<Draw>) {
     let (doc, pl, line, x, base, opts, authors, alpha, down) =
         (ctx.doc, ctx.pl, ctx.line, ctx.x, ctx.base, ctx.opts, ctx.authors, ctx.alpha, ctx.down);
-    let mut k = line.c0;
-    while k < line.c1 {
+    let mut k = range.start;
+    while k < range.end {
         let Some(c) = pl.clusters.get(k) else { break };
         let si = c.style;
         let Some(st) = pl.styles.get(si as usize) else {
@@ -201,7 +218,7 @@ fn draw_glyph_runs(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             continue;
         };
         let run_start = k;
-        let (run_end, mut glyphs, text, ranges) = collect_glyph_run(ctx, run_start, si, st);
+        let (run_end, mut glyphs, text, ranges) = collect_glyph_run(ctx, run_start..range.end, si, st);
         k = run_end;
         let rc = &st.rc;
         let m = &opts.revisions;
@@ -782,12 +799,14 @@ fn inline_objects(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
                 out.push(Draw::Clip { rect: line_band(rect, ctx.top, ctx.bottom + after), items });
             }
             Some(o @ (InlineObject::Image { .. } | InlineObject::Shape { .. } | InlineObject::Group { .. })) => {
-                object_draws(objects, o, rect, Spin::default(), link, out)
+                let mut items = Vec::new();
+                object_draws(objects, o, rect, Spin::default(), link, &mut items);
+                in_its_line(ctx, rect, items, out);
             }
             Some(InlineObject::Graphic { graphic, alt, .. }) => {
                 let mut draws = Vec::new();
                 spun(spin, rect, graphic_draws(doc, graphic, rect, alpha), &mut draws);
-                out.push(Draw::Figure { alt: alt.clone(), kind: Some(graphic.kind), draws })
+                in_its_line(ctx, rect, vec![Draw::Figure { alt: alt.clone(), kind: Some(graphic.kind), draws }], out);
             }
             Some(InlineObject::Equation { .. }) => {
                 if let Some((_, ml)) = pl.maths.iter().find(|(k, _)| *k == oi) {
@@ -803,6 +822,16 @@ fn inline_objects(ctx: &LineContext<'_, '_, '_>, out: &mut Vec<Draw>) {
             }
             _ => {}
         }
+    }
+}
+
+/// Draws the `items` of a picture at `rect` in its line. One of an exact height stays as high as it is: Word doesn't draw what
+/// of the picture is above it or below it.
+fn in_its_line(ctx: &LineContext<'_, '_, '_>, rect: Rect, mut items: Vec<Draw>, out: &mut Vec<Draw>) {
+    let within = rect.y >= ctx.top - 0.01 && rect.bottom() <= ctx.bottom + 0.01;
+    match ctx.pl.rp.line_spacing {
+        LineSpacing::Exactly(_) if !within => out.push(Draw::Clip { rect: line_band(rect, ctx.top, ctx.bottom), items }),
+        _ => out.append(&mut items),
     }
 }
 

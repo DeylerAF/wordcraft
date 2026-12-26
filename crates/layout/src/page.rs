@@ -720,6 +720,13 @@ impl PageFrame<'_> {
         if self.mirror && self.even() && shift.is_finite() { (outside, inside, shift) } else { (inside, outside, 0.0) }
     }
 
+    /// The left and right edges of the text area of the page, for a box placed on it.
+    pub(crate) fn text_sides(&self) -> (f32, f32) {
+        let (left, right, shift) = self.sides();
+        let from = shift + self.origin.0;
+        (left - from, self.sect.page_w - right - from)
+    }
+
     /// Alignment `a` across the page: inside and outside become right and left on an even page.
     pub(crate) fn h_align(frame: Option<&Self>, a: Option<FloatAlign>) -> Option<FloatAlign> {
         match a {

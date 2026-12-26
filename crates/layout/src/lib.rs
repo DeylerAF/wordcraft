@@ -59,6 +59,7 @@ mod cache;
 mod ctx;
 mod floats;
 mod flow;
+mod frames;
 mod headers;
 mod metafile;
 mod missing;
@@ -390,8 +391,8 @@ pub fn layout(doc: &Document, cache: &mut LayoutCache, opts: &LayoutOptions) -> 
                 passes += 1;
             }
             Pass::Rewrap(found) => {
-                merge_early(&mut early, found);
                 rewraps += 1;
+                merge_early(&mut early, found, rewraps == 2);
             }
             Pass::Done(l) => {
                 if per_page && note_passes < MAX_NOTE_PASSES {

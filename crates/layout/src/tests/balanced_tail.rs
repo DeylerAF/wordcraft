@@ -374,3 +374,39 @@ fn a_page_too_short_for_the_strict_rules_is_laid_out_as_in_mode_14() {
     assert!(lines >= 4, "the paragraph's three lines and After: {lines}");
     assert_eq!(shape(&tiny(15)), (pages, lines));
 }
+
+/// Every paragraph is there when the last ones of the columns have footnotes that leave them no room in any height the balancing
+/// tries: the paragraphs that did not fit the tallest columns were left out of the document. They go on on the next page instead.
+#[test]
+fn the_last_paragraphs_are_there_when_their_footnotes_leave_no_room() {
+    crate::test_fonts();
+    for compat in [14, 15] {
+        for k in [2, 4, 7] {
+            // The two columns of a page have room for 92 lines.
+            for fillers in 87 - k..=90 - k {
+                for (first, last) in [(true, false), (false, true), (true, true)] {
+                    let mut d = Document::new();
+                    d.settings.compat_mode = Some(compat);
+                    d.body = (0..fillers).map(|i| para(&format!("r{i}"))).collect();
+                    d.body.extend([para(&lines_text(k)), para("Q1"), para("After")]);
+                    let mut s = SectionProps { start: SectionStart::Continuous, ..Default::default() };
+                    s.columns.count = 2;
+                    d.para_mut(StoryRef::Body, &Path::top(fillers + 1)).unwrap().section = Some(Box::new(s));
+                    d.last_section.start = SectionStart::Continuous;
+                    for block in [(first, fillers), (last, fillers + 1)].into_iter().filter(|(noted, _)| *noted).map(|(_, block)| block) {
+                        let id = d.add_part(PartKind::Footnote, vec![para("Note")]);
+                        let end = d.para(StoryRef::Body, &Path::top(block)).unwrap().len();
+                        let note = InlineObject::NoteRef { kind: NoteKind::Footnote, id, custom: String::new() };
+                        d.insert_object(&Pos::body(block, end), note, &Default::default()).unwrap();
+                    }
+                    let l = lay(&d);
+                    for block in 0..d.body.len() {
+                        let there = super::shown_and_ranges(&l, block as u32).1;
+                        let len = d.para(StoryRef::Body, &Path::top(block)).map_or(0, Paragraph::len);
+                        assert_eq!(there.iter().map(|r| r.len()).sum::<usize>(), len, "{block} of {fillers} + {k} lines, mode {compat}: {there:?}");
+                    }
+                }
+            }
+        }
+    }
+}

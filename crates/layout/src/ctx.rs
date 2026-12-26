@@ -1,10 +1,11 @@
 use super::cache::{Key, LayoutCache, Totals, has_page_fields, has_total_fields, hash_of};
 use super::floats::{EarlyFloats, WrapArea};
-use super::headers::HfLinks;
+use super::frames::Frames;
+use super::headers::{HfLinks, PartAreas};
 use super::placed::Placed;
 use super::{
     Anchor, Arc, Block, CharProps, Counters, DocLayout, Document, FieldCtx, Float, HashMap, HashSet, HideDeleted, InlineObject, LayoutOptions, Level,
-    ParaLayout, Paragraph, Rect, SectionProps, StoryRef, ViewMode, Wrap, contour, math, para, styleref, textbox,
+    ParaLayout, Paragraph, SectionProps, StoryRef, ViewMode, Wrap, contour, math, para, styleref, textbox,
 };
 
 /// The character style Word formats line numbers with: `w:styleId="LineNumber"` in English
@@ -79,14 +80,21 @@ pub(crate) struct Ctx<'a> {
     /// While a header or footer with tables is laid out: its page, for floats in its cells placed
     /// on the page (see [`with_pin`]).
     pub(crate) pin: Option<Pin>,
-    pub(crate) footer_wraps: HashMap<(usize, u32, bool), Vec<WrapArea>>,
-    pub(crate) header_tables: HashMap<(usize, u32, bool), Vec<Rect>>,
+    /// What the text of a page keeps clear of in its header and in its footer, by its section, its number and whether it is the
+    /// first one of the section ([`headers::header_areas`], [`headers::footer_areas`]).
+    ///
+    /// [`headers::header_areas`]: crate::headers::header_areas
+    /// [`headers::footer_areas`]: crate::headers::footer_areas
+    pub(crate) header_areas: HashMap<(usize, u32, bool), Arc<PartAreas>>,
+    pub(crate) footer_areas: HashMap<(usize, u32, bool), Arc<PartAreas>>,
     /// Heights of text boxes that resize to fit their text, by story, width and page fields,
     /// worked out once per matching layout context ([`textbox::fitted_height`]).
     pub(crate) fitted: HashMap<(u32, u32, (u32, u32, u32, u32, u64, wordcraft_doc::section::NumFormat)), Option<f32>>,
     /// Each body float's latest placement: on which page and with what wrap area, when it is
     /// above its anchor paragraph with text before it ([`EarlyFloats`]).
     pub(crate) floats_above: HashMap<(usize, usize), Option<(usize, WrapArea)>>,
+    /// The text frames of the body.
+    pub(crate) frames: Frames,
     /// The document's sections with their headers and footers linked ([`HfLinks`]).
     pub(crate) hf: Arc<HfLinks<'a>>,
     /// Pictures' transparency, decoded for Tight and Through wrapping ([`Ctx::wrap_outline`]).
@@ -667,10 +675,11 @@ mod tests {
             mirror: false,
             table_keys: Vec::new(),
             pin: None,
-            footer_wraps: Default::default(),
-            header_tables: Default::default(),
+            header_areas: Default::default(),
+            footer_areas: Default::default(),
             fitted: Default::default(),
             floats_above: Default::default(),
+            frames: Default::default(),
             hf: Arc::new(HfLinks::new(doc.sections())),
             alphas: Default::default(),
             header_repeats: 0,

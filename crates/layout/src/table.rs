@@ -79,6 +79,8 @@ pub struct TableLayout {
     /// Table x offset within the column.
     pub x: f32,
     pub width: f32,
+    /// Its indent, for one that stands at the left: beside an object it counts from there.
+    pub(crate) indent: f32,
     /// Left and right limits of the painted grid, relative to its x.
     pub(crate) border_bounds: (f32, f32),
     pub rows: Vec<RowLayout>,
@@ -1330,6 +1332,78 @@ fn border_cap_radius(border: &Border) -> f32 {
     if border.style == BorderStyle::Wave { 0.4 * crate::display::rule_width(border) } else { 0.0 }
 }
 
+/// Cut the paragraphs of a cell off at the edges of `area`, as Word does, where a line of them may show something outside it: letters
+/// higher than their line, a negative indent, a picture wider than the cell. `depth` is how long the path of the cell's own
+/// paragraphs is: those of a table in it have a cell of their own.
+fn cut_at(items: &mut [Placed], area: Rect, depth: usize) {
+    for item in items {
+        let Placed::Lines { path, para, l0, l1, x, y, turn, .. } = item else { continue };
+        if turn.is_turned() || path.0.len() != depth {
+            continue;
+        }
+        let lines = para.lines.get(*l0..(*l1).min(para.lines.len())).unwrap_or_default();
+        let top = *y - lines.first().map_or(0.0, |line| line.top);
+        let outside = lines.iter().any(|line| {
+            let base = top + line.baseline;
+            let (left, right) = para.sides(line);
+            let past = |(up, down): (f32, f32)| base - up < area.y - 0.01 || base + down > area.bottom() + 0.01;
+            // (A font's own height is often more than its letters take: they are looked at only where it doesn't fit.)
+            *x + left < area.x - 0.01 || *x + right > area.right() + 0.01 || (past((line.text_asc, line.text_desc)) && past(para.reach(line)))
+        });
+        if outside {
+            std::sync::Arc::make_mut(para).cut = Some(Rect::new(area.x - *x, area.y - top, area.w, area.h));
+        }
+    }
+}
+
+/// Grid columns holding a vertical-merge continuation in each of the first `rows` rows.
+fn continued(t: &Table, rows: usize) -> Vec<Vec<usize>> {
+    let of_row = |r: &wordcraft_doc::Row| {
+        let mut gx = r.first_grid();
+        r.cells
+            .iter()
+            .filter_map(|x| {
+                let g = gx;
+                gx += x.span();
+                (x.props.vmerge == VMerge::Continue).then_some(g)
+            })
+            .collect()
+    };
+    t.rows.iter().take(rows).map(of_row).collect()
+}
+
+/// The indent ([`TableLayout::indent`]) of the table `t`, which stands `x` from the text's edge.
+fn own_indent(ctx: &Ctx, t: &Table, x: f32) -> f32 {
+    if matches!(t.props.align, Some(Align::Center | Align::Right)) || t.props.bidi_visual {
+        0.0
+    } else if ctx.doc.settings.effective_compat_mode() >= 15 {
+        t.props.indent.unwrap_or(0.0)
+    } else {
+        // Before Word 2013's layout: less how far its edge stands out of the text.
+        x.max(0.0)
+    }
+}
+
+/// Puts `value` in `map` at `key`, or takes out what is there without one.
+fn set<V>(map: &mut std::collections::HashMap<usize, V>, key: usize, value: Option<V>) {
+    match value {
+        Some(value) => map.insert(key, value),
+        None => map.remove(&key),
+    };
+}
+
+/// How high the content of a cell is for its vertical alignment, its text being `height` high. Frames text doesn't wrap around,
+/// behind it (#1871) or in front of it (#6939), count even without inline content: Word centres down to their bottom. They do not
+/// increase the row's flow height.
+fn height_to_align(items: &[Placed], height: f32) -> f32 {
+    use wordcraft_doc::para::Wrap;
+    let bottom = |item: &Placed| match item {
+        Placed::Object { rect, wrap: Wrap::BehindText | Wrap::InFrontOfText, .. } => Some(rect.bottom()),
+        _ => None,
+    };
+    items.iter().filter_map(bottom).fold(height, f32::max)
+}
+
 /// Place the laid-out cells of every row: vertical alignment, turned text, borders and the cell
 /// rectangles, clipped where the row's exact height or a fixed table's column is too small for
 /// the cell's text.
@@ -1337,23 +1411,7 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
     let TableRows { story, table: t, path, depth, cell_text, rows, heights, bottoms, edges, x, total } = input;
     // Only top-level body tables paginate across pages and re-align crossing vertical merges.
     let record_merges = story == StoryRef::Body && depth == 1;
-    // Grid columns holding a vertical-merge continuation, per row.
-    let cont: Vec<Vec<usize>> = t
-        .rows
-        .iter()
-        .take((rows.len() + 1).min(t.rows.len()))
-        .map(|r| {
-            let mut gx = r.first_grid();
-            r.cells
-                .iter()
-                .filter_map(|x| {
-                    let g = gx;
-                    gx += x.span();
-                    (x.props.vmerge == VMerge::Continue).then_some(g)
-                })
-                .collect()
-        })
-        .collect();
+    let cont = continued(t, rows.len() + 1);
     // Second pass: place cells with their row height, fills and borders.
     let mut out = Vec::with_capacity(rows.len());
     let mut border_bounds = (0.0f32, total);
@@ -1395,19 +1453,7 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                     path,
                 );
             }
-            // Frames text doesn't wrap around, behind it (#1871) or in front of it (#6939), count
-            // towards vertical alignment even without inline content: Word centres down to their
-            // bottom. They do not increase the row's flow height.
-            let align_h = c
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    Placed::Object { rect, wrap: wordcraft_doc::para::Wrap::BehindText | wordcraft_doc::para::Wrap::InFrontOfText, .. } => {
-                        Some(rect.bottom())
-                    }
-                    _ => None,
-                })
-                .fold(c.h, f32::max);
+            let align_h = height_to_align(&c.items, c.h);
             let mut dy = valign_offset(c.valign, span_h, align_h);
             let end = (c.vmerge != VMerge::Continue && c.turned.is_none()).then_some(c.end + dy);
             let mut cell_items = c.items;
@@ -1445,6 +1491,14 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                     turned_meta = Some(MergedTurned { content: 0..0, len, insets, frame, region: tn.region, snap });
                 }
             }
+            // A fixed table's cell too narrow for any text (its lines are laid out 4 pt wide)
+            // clips them, as Word does, rather than letting them run past its edges.
+            let clip = (exact && c.h > span_h + 0.01) || (t.props.fixed && c.w - c.margins[1] - c.margins[3] < 4.0);
+            if c.vmerge != VMerge::Continue && !clip {
+                // Its sides are the cell's own, its top and its bottom the text's.
+                let text = Rect::new(c.x, c.margins[0] - dy, c.w, (span_h - c.margins[0] - c.margins[2]).max(0.0));
+                cut_at(&mut cell_items, text, path.len() + 3);
+            }
             let content = items.len();
             for mut it in cell_items {
                 it.translate(0.0, dy);
@@ -1479,14 +1533,9 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
             }
             let last_of_merge = c.vmerge == VMerge::None || !cont.get(ri + 1).is_some_and(|v| v.contains(&c.g));
             if c.vmerge == VMerge::Restart {
-                match c.fill {
-                    Some(f) => merge_fill.insert(c.g, f),
-                    None => merge_fill.remove(&c.g),
-                };
-                match t.rows.get(ri).and_then(|r| r.cells.get(ci)).and_then(|cell| cell.props.picture.as_deref()) {
-                    Some(pic) => merge_picture.insert(c.g, pic),
-                    None => merge_picture.remove(&c.g),
-                };
+                set(&mut merge_fill, c.g, c.fill);
+                let picture = t.rows.get(ri).and_then(|r| r.cells.get(ci)).and_then(|cell| cell.props.picture.as_deref());
+                set(&mut merge_picture, c.g, picture);
             }
             if !last_of_merge {
                 merge.spans.push((c.x, c.w));
@@ -1525,9 +1574,7 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
                 row: ri,
                 cell: ci,
                 story,
-                // A fixed table's cell too narrow for any text (its lines are laid out 4 pt wide)
-                // clips them, as Word does, rather than letting them run past its edges.
-                clip: (exact && c.h > span_h + 0.01) || (t.props.fixed && c.w - c.margins[1] - c.margins[3] < 4.0),
+                clip,
             });
             let top = c.margins[0] + top.map_or(0.0, |b| b.width.clamp(0.0, 12.0));
             parts.push(CellPart { top, items: first..items.len(), content, end, align });
@@ -1546,7 +1593,7 @@ fn finish_table_rows(ctx: &mut Ctx, input: TableRows<'_>) -> TableLayout {
     }
     let has_turned_merge = merges.iter().any(|(_, ms)| ms.iter().any(|m| m.turned.is_some()));
     let cell_text = if has_turned_merge { cell_text } else { Vec::new() };
-    TableLayout { x, width: total, border_bounds, rows: out, merges, cell_text }
+    TableLayout { x, width: total, indent: own_indent(ctx, t, x), border_bounds, rows: out, merges, cell_text }
 }
 
 /// Split a row at `cut` (points below the row's top) so the part above fits on this page.

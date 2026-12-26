@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 
 use super::ParaLayout;
-use super::grid::Exclusion;
+use super::grid::{Exclusion, around_line};
 use super::lines::wrap_spans;
 
 /// Some of a paragraph's height that floating objects take something of.
@@ -37,9 +37,9 @@ pub(super) fn bands(pl: &ParaLayout, exclusions: &[Exclusion], width: f32, curre
         return bands;
     }
     let (left, right) = pl.edges(width);
-    let beside: Vec<Exclusion> = exclusions.iter().filter(|e| !e.joint && !e.top_bottom).cloned().collect();
     let mut end: Option<f32> = None;
-    for row in pl.lines.iter().filter(|l| !l.beside) {
+    for (line, row) in pl.lines.iter().enumerate().filter(|(_, l)| !l.beside) {
+        let exclusions = around_line(exclusions, line);
         let kept_apart = |e: &Exclusion, from: f32| !e.joint && e.bottom > from && e.top < row.top && e.right > left && e.left < right;
         if let Some(from) = end
             && row.top > from + 0.01
@@ -49,6 +49,7 @@ pub(super) fn bands(pl: &ParaLayout, exclusions: &[Exclusion], width: f32, curre
         }
         end = Some(row.top + row.height);
         // Where no room is wide enough the row has the whole width after all.
+        let beside: Vec<Exclusion> = exclusions.iter().filter(|e| !e.joint && !e.top_bottom).cloned().collect();
         let Ok(spans) = wrap_spans(&beside, (row.top, row.height, row.height.next_down()), (left, right), (0.0, width), Some(current)) else {
             continue;
         };

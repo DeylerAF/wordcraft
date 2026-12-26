@@ -170,8 +170,8 @@ fn stories_display(
             }
             // A line in a clipped cell is drawn in its clip; in a turned text box, with the box's
             // other lines (clipped there), so it is drawn once.
-            if let Placed::Lines { story, path, .. } = it
-                && let Some(rect) = cell_clip(clips, *story, &path.0)
+            if let Placed::Lines { story, path, x, y, .. } = it
+                && let Some(rect) = cell_clip(clips, *story, &path.0, (*x, *y))
                 && turned_frame(&frames, it).is_none()
             {
                 let mut inner = Vec::new();
@@ -204,8 +204,8 @@ fn stories_display(
                         if let Some((_, rect, spin)) = frames.get(k) {
                             let mut inner = Vec::new();
                             for line in items.iter().filter(|i| turned_frame(&frames, i) == Some(k)) {
-                                if let Placed::Lines { story, path, .. } = line
-                                    && let Some(rect) = cell_clip(clips, *story, &path.0)
+                                if let Placed::Lines { story, path, x, y, .. } = line
+                                    && let Some(rect) = cell_clip(clips, *story, &path.0, (*x, *y))
                                 {
                                     let mut clipped = Vec::new();
                                     item(doc, line, opts, authors, a, &mut clipped);
@@ -243,11 +243,7 @@ fn text_frames(items: &[Placed]) -> Vec<(u32, Rect, Spin)> {
 /// frames showing its story, the one it is in (or nearest, for a line on an edge).
 fn turned_frame(frames: &[(u32, Rect, Spin)], it: &Placed) -> Option<usize> {
     let Placed::Lines { story: StoryRef::Part(id), x, y, .. } = it else { return None };
-    let away = |r: &Rect| {
-        let dx = (r.x - x).max(x - r.right()).max(0.0);
-        let dy = (r.y - y).max(y - r.bottom()).max(0.0);
-        dx * dx + dy * dy
-    };
+    let away = |r: &Rect| away(r, *x, *y);
     let (k, _) = frames.iter().enumerate().filter(|(_, (s, ..))| s == id).min_by(|(_, (_, a, _)), (_, (_, b, _))| away(a).total_cmp(&away(b)))?;
     frames.get(k).is_some_and(|(.., spin)| !spin.is_identity()).then_some(k)
 }
@@ -273,9 +269,10 @@ pub fn object_display(doc: &Document, page: &Page, o: &InlineObject, rect: Rect,
 }
 
 /// The cells among `items` whose content is cut off at their edge (see [`Placed::Cell`]'s
-/// `clip`), by story and the path of their content (table, row, cell): their area, and the
-/// order they come in (the first of two that hold a line clips it).
-type Clips = HashMap<StoryRef, HashMap<Vec<u32>, (usize, Rect)>>;
+/// `clip`), by story and the path of their content (table, row, cell): their areas, and the
+/// order they come in (the first of two that hold a line clips it). A cell has several areas on a
+/// page where its row goes on in the next column, or is repeated there as a heading.
+type Clips = HashMap<StoryRef, HashMap<Vec<u32>, (usize, Vec<Rect>)>>;
 
 fn clipped_cells(items: &[Placed]) -> Clips {
     let mut clips = Clips::new();
@@ -289,14 +286,14 @@ fn clipped_cells(items: &[Placed]) -> Clips {
     });
     for (i, (story, prefix, rect)) in cells.enumerate() {
         crate::work::steps(1);
-        clips.entry(story).or_default().entry(prefix).or_insert((i, rect));
+        clips.entry(story).or_default().entry(prefix).or_insert((i, Vec::new())).1.push(rect);
     }
     clips
 }
 
-/// The area to clip a line at `path` of `story` to: its cell's, when that cell is clipped. Only
-/// the cells holding the line are looked up, not every clipped cell on the page.
-fn cell_clip(clips: &Clips, story: StoryRef, path: &[u32]) -> Option<Rect> {
+/// The area to clip a line at `path` of `story`, placed at `at`, to: its cell's, when that cell is
+/// clipped. Only the cells holding the line are looked up, not every clipped cell on the page.
+fn cell_clip(clips: &Clips, story: StoryRef, path: &[u32], (x, y): (f32, f32)) -> Option<Rect> {
     let cells = clips.get(&story)?;
     (0..=path.len())
         .filter_map(|n| {
@@ -304,7 +301,14 @@ fn cell_clip(clips: &Clips, story: StoryRef, path: &[u32]) -> Option<Rect> {
             cells.get(path.get(..n)?)
         })
         .min_by_key(|(i, _)| *i)
-        .map(|(_, r)| *r)
+        .and_then(|(_, areas)| areas.iter().copied().min_by(|a, b| away(a, x, y).total_cmp(&away(b, x, y))))
+}
+
+/// How far the point is from `r`, squared: none inside it.
+fn away(r: &Rect, x: f32, y: f32) -> f32 {
+    let dx = (r.x - x).max(x - r.right()).max(0.0);
+    let dy = (r.y - y).max(y - r.bottom()).max(0.0);
+    dx * dx + dy * dy
 }
 
 /// A warped text box of a page ([`ItemDisplay`]): its frame, its warp and its lines on the page.
@@ -608,7 +612,7 @@ mod tests_clips {
 
     /// Which cell (by its `x`) clips a line at `path` of `story`.
     fn found(clips: &Clips, story: StoryRef, path: &[u32]) -> Option<f32> {
-        cell_clip(clips, story, path).map(|r| r.x)
+        cell_clip(clips, story, path, (0.0, 0.0)).map(|r| r.x)
     }
 
     /// A line in a cell cut off at its edge is drawn with that cell's clip, found by path in an
@@ -640,7 +644,7 @@ mod tests_clips {
         let make = |n: usize| (0..n).map(|r| cell(StoryRef::Body, vec![0], r, 0, true, r as f32)).collect::<Vec<_>>();
         crate::tests::linear::assert_linear_steps("clip lookups", 1000, make, |cells| {
             let clips = clipped_cells(cells);
-            let hits = (0..cells.len() as u32).filter(|r| cell_clip(&clips, StoryRef::Body, &[0, *r, 0, 0]).is_some()).count();
+            let hits = (0..cells.len() as u32).filter(|r| cell_clip(&clips, StoryRef::Body, &[0, *r, 0, 0], (0.0, 0.0)).is_some()).count();
             assert_eq!(hits, cells.len());
         });
     }

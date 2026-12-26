@@ -12,6 +12,7 @@ use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::{Document, Paragraph};
 use wordcraft_fonts::FaceRef;
+use wordcraft_geom::Rect;
 
 use crate::NumeralMode;
 use crate::fields::{FIELD_SHADING, FieldCtx, field_code_text, field_text_on, reference_link};
@@ -41,6 +42,7 @@ pub use chars::{draws_something, east_asian_substitute_face, reported_font_name,
 #[cfg(test)]
 pub(crate) use chars::{ligature_features, remap_range, thai_run_face};
 pub use grid::{Exclusion, Grid, is_east_asian};
+pub(crate) use lines::FAR;
 #[cfg(test)]
 use lines::break_lines;
 pub(crate) use lines::{block_spans, takes_room};
@@ -97,6 +99,11 @@ pub struct ParaLayout {
     pub bidi_levels: Vec<u8>,
     /// Width of the drop cap letter itself (without the gap to the text).
     pub drop_cap_w: f32,
+    /// Where the drop cap's letters are cut off, in the coordinates of [`Line`]: at the edges of the frame that a file has them in.
+    /// `None` where they don't stand as they do in Word.
+    pub(crate) drop_cap_cut: Option<Rect>,
+    /// Where the whole paragraph is cut off, in the coordinates of [`Line`]: at the edges of the text frame that it is in.
+    pub(crate) cut: Option<Rect>,
     /// Laid-out equations by object index.
     pub maths: Vec<(usize, Arc<crate::math::MathLayout>)>,
     /// The legacy check boxes among its objects (inline objects' indexes).
@@ -136,19 +143,84 @@ impl ParaLayout {
     /// The drop cap as a file has it, in a line as high as those beside it: how large the letters
     /// are, that height, and how far to raise them there to stand on the last of those lines.
     pub fn drop_cap_in_file(&self) -> Option<(f32, f32, f32)> {
-        let (letters, lines, _) = self.drop_cap?;
-        // The largest of the letters: one that is smaller has its own place beside them.
-        let letters = self.clusters.get(..letters)?.iter().filter_map(|c| self.styles.get(c.style as usize));
-        let letters = letters.reduce(|a, b| if b.size > a.size { b } else { a })?;
+        let (_, lines, _) = self.drop_cap?;
+        let letters = self.letters_look()?;
+        if let Some((h, own)) = self.letters_height().zip(self.rp.drop_cap_letter.as_ref()) {
+            return Some((letters.size, h, own.raise));
+        }
         let (first, lines) = (self.lines.first()?, usize::from(lines.max(1)));
         let (bottom, feet) = match self.lines.get(lines - 1) {
             Some(last) => (last.top + last.height, last.baseline),
             // As if there were as many as it drops through.
             None => (first.top + first.height * lines as f32, first.baseline + first.height * (lines - 1) as f32),
         };
-        let height = bottom - first.top;
-        let baseline = lines::baseline_offset(LineSpacing::Exactly(height), letters.ascent, height, letters.descent);
-        Some((letters.size, height, baseline - (feet - first.top)))
+        // (Rounded down to twentieths of a point, as a file has it: a line that begins above its end is beside it in Word.)
+        let height = (((bottom - first.top) * 20.0 - 0.5).floor() / 20.0).max(0.05);
+        Some((letters.size, height, height * lines::EXACT_ASCENT - (feet - first.top)))
+    }
+
+    /// The look of the largest of the drop cap's letters: one that is smaller has its own place beside them.
+    fn letters_look(&self) -> Option<&StyleRun> {
+        let letters = self.clusters.get(..self.drop_cap?.0)?.iter().filter(|c| c.kind != ClKind::Marker);
+        letters.filter_map(|c| self.styles.get(c.style as usize)).reduce(|a, b| if b.size > a.size { b } else { a })
+    }
+
+    /// How high the line of the drop cap's letters is in the file that they came from, for letters that still have the size
+    /// they had there.
+    pub(crate) fn letters_height(&self) -> Option<f32> {
+        self.drop_cap?;
+        let own = self.rp.drop_cap_letter.as_ref()?;
+        Some(own.line).filter(|h| own.size > 0.0 && h.is_finite() && *h > 0.0)
+    }
+
+    /// Whether its lines are as high as in the program that wrote the file: no font of unknown height stands in for another.
+    fn lines_are_known(&self) -> bool {
+        self.substituted.iter().all(|(font, face)| wordcraft_fonts::word::line_is_known(font, &face.family))
+    }
+
+    /// How far a line as high as `line` may begin above the end of the letters' line and still be below them. None in Word;
+    /// where a font stands in for the text's own the lines are of another height, and the nearest number of them counts.
+    pub(crate) fn letters_slack(&self, line: f32) -> f32 {
+        if self.lines_are_known() { 0.0 } else { line * 0.35 }
+    }
+
+    /// Where the letters stand below the top of their line in the file. `None` where that isn't known or a font stands in for
+    /// one of the paragraph's: they stand on the last line beside them.
+    fn letters_feet(&self) -> Option<f32> {
+        let h = self.letters_height().filter(|_| self.lines_are_known())?;
+        Some(h * lines::EXACT_ASCENT - self.rp.drop_cap_letter.as_ref()?.raise).filter(|feet| feet.is_finite())
+    }
+
+    /// How far what line `line` shows reaches above and below its baseline: its letters as they are drawn, and its objects.
+    pub(crate) fn reach(&self, line: &Line) -> (f32, f32) {
+        let mut reach = (0.0f32, 0.0f32);
+        for c in self.clusters.get(line.c0..line.c1).unwrap_or_default() {
+            reach = (reach.0.max(c.obj_h), reach.1.max(c.obj_d));
+            let Some(style) = self.styles.get(c.style as usize) else { continue };
+            let scale = style.size / style.face.upem.max(1.0) as f32;
+            for g in self.glyphs.get(c.g0 as usize..c.g1 as usize).unwrap_or_default() {
+                if let Some((_, bottom, _, top)) = wordcraft_fonts::math::glyph_bounds(&style.face, g.gid) {
+                    let up = style.shift + g.dy;
+                    reach = (reach.0.max(top * scale + up), reach.1.max(-bottom * scale - up));
+                }
+            }
+        }
+        reach
+    }
+
+    /// The left and the right side of what line `line` shows, but for the spaces at its end.
+    pub(crate) fn sides(&self, line: &Line) -> (f32, f32) {
+        let (start, end) = match (line.vis.first(), line.vis.iter()) {
+            (Some(first), all) => all.fold((first.x, first.x + first.w), |(l, r), v| (l.min(v.x), r.max(v.x + v.w))),
+            _ => {
+                let row = self.clusters.get(line.c0..line.c1).unwrap_or_default();
+                let shown = row.iter().rposition(|c| matches!(c.kind, ClKind::Text | ClKind::Object(_))).map_or(0, |last| last + 1);
+                let start = line.xs.first().copied().unwrap_or(line.left);
+                (start, line.xs.get(shown).copied().unwrap_or(start))
+            }
+        };
+        let label = self.label.as_ref().filter(|_| line.c0 == 0);
+        label.map_or((start, end), |label| (start.min(label.x), end.max(label.x + label.width)))
     }
 
     /// Whether its first line is the one it shares with the paragraph before, whose mark is

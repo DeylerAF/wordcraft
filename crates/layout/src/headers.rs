@@ -1,12 +1,14 @@
-use super::boxes::{BoxInput, layout_box};
+use super::boxes::{BoxInput, BoxLayout, frame_float, layout_box};
 use super::cache::{Totals, hash_of};
 use super::ctx::{Ctx, with_pct_base, with_pin};
+use super::floats::{AreaKind, WrapArea, floating};
 use super::flow::again;
+use super::frames::frame_of;
 use super::page::{PageBuilder, PageFrame, page_border_rules};
 use super::placed::{HfSlot, Placed};
 use super::{
-    Arc, Document, HashMap, HashSet, HeaderSet, InlineObject, Page, Path, Rect, SectionProps, SectionStart, StoryRef, ViewMode, fields, styleref,
-    work,
+    Anchor, Arc, Block, Blocks, Document, Float, HashMap, HashSet, HeaderSet, InlineObject, Page, Path, Rect, SectionProps, SectionStart, StoryRef,
+    ViewMode, Wrap, WrapText, fields, styleref, work,
 };
 
 /// Whether a section that starts on a new page needs a blank page first so it lands on the right
@@ -221,7 +223,7 @@ fn measured_for_body(sect: &SectionProps, set: HeaderSet, slot: HfSlot, id: u32)
 /// Lays a header out with `frame` and returns the layout to keep: if `measured` is true and the
 /// header grows more than `0.01` past `body_top`, retries with the declared margins
 /// (`margin_area: None`) and keeps that layout when it is more than `0.01` shorter, restoring list
-/// counters and equation count for whichever layout is dropped. Both [`header_table_areas`] and
+/// counters and equation count for whichever layout is dropped. Both [`header_areas`] and
 /// [`headers_footers`] use this so body table avoidance matches the header actually drawn.
 fn lay_header_box<T>(
     ctx: &mut Ctx,
@@ -247,59 +249,148 @@ fn lay_header_box<T>(
     laid
 }
 
-/// Header tables can displace a non-overlapping body table. Page-positioned drawings keep
-/// their own wrapping rules, so only table areas are retained from the header layout.
-pub(crate) fn header_table_areas(ctx: &mut Ctx, pb: &PageBuilder) -> Vec<Rect> {
-    if pb.web || ctx.opts.view == ViewMode::Read {
-        return Vec::new();
-    }
-    let Some(page) = pb.pages.last() else { return Vec::new() };
-    let hf = Arc::clone(&ctx.hf);
-    let first = begins_section(&hf.sections, pb.pages.iter().rev().nth(1), page);
-    let key = (page.section, page.number, first);
-    if let Some(areas) = ctx.header_tables.get(&key) {
-        return areas.clone();
-    }
-    let Some((_, sect)) = hf.sections.get(page.section) else { return Vec::new() };
-    if sect.text_direction.is_turned() {
-        return Vec::new();
-    }
-    let set = hf.heads.set(page.section);
-    let slot = header_footer_slot(sect, first, ctx.doc.settings.even_odd_headers, page.number);
-    let Some(id) = part_for_slot(set, slot) else { return Vec::new() };
-    let Some(part) = ctx.doc.parts.get(&id) else { return Vec::new() };
-    let blocks = part.blocks.clone();
-    let header_measured = measured_for_body(sect, set, slot, id);
-    let x = sect.margin_left + sect.gutter;
-    let frame =
-        PageFrame { sect, margin_area: Some((page.body.y, page.body.bottom())), origin: (x, sect.header), number: page.number, mirror: ctx.mirror };
-    let base = hf.defining_width(false, page.section, Some(id));
+/// What the header or the footer of a page has that the text of the page keeps clear of, on the page.
+#[derive(Default)]
+pub(crate) struct PartAreas {
+    /// The floating tables that a floating table of the body keeps clear of (header), or that its text goes around (footer).
+    pub(crate) tables: Vec<WrapArea>,
+    /// The text frames, pictures, shapes and text boxes that reach into the body. Its text goes around them as each says, on
+    /// every page that shows them, and its tables go below them (measured in Word: the header is no taller for them).
+    pub(crate) objects: Vec<WrapArea>,
+}
+
+/// The current page in the caches of [`header_areas`] and [`footer_areas`], for a view with printed pages.
+fn page_key(ctx: &Ctx, pb: &PageBuilder) -> Option<(usize, u32, bool)> {
+    let page = pb.pages.last().filter(|_| !pb.web && ctx.opts.view != ViewMode::Read)?;
+    Some((page.section, page.number, begins_section(&ctx.hf.sections, pb.pages.iter().rev().nth(1), page)))
+}
+
+/// Lay a header or a footer out for its areas alone: it is drawn later, and counts nothing now. Its percentage widths are those of
+/// a page `base` wide.
+fn lay_apart<T>(ctx: &mut Ctx, base: Option<f32>, page_number: u32, lay: impl FnOnce(&mut Ctx) -> T) -> T {
     let counters = std::mem::take(&mut ctx.counters);
     let boxes = std::mem::take(&mut ctx.boxes);
     let chains = std::mem::take(&mut ctx.chains);
     let fields = ctx.fields.clone();
     let grid = std::mem::take(&mut ctx.grid);
     let track = std::mem::replace(&mut ctx.track_totals, false);
-    ctx.fields.page_format = sect.page_num_format;
-    ctx.fields.page = page.number;
-    let mut areas = lay_header_box(ctx, frame, sect.header, page.body.y, header_measured, |ctx, frame| {
-        let res = again(ctx, 0, |ctx| {
-            with_pct_base(ctx, base, |ctx| layout_box(ctx, BoxInput::other(StoryRef::Part(id), &blocks, sect.text_width(), 0, Some(frame))))
-        });
-        (res.height, res.table_areas)
-    });
+    ctx.fields.page = page_number;
+    let laid = again(ctx, 0, |ctx| with_pct_base(ctx, base, lay));
     ctx.counters = counters;
     ctx.boxes = boxes;
     ctx.chains = chains;
     ctx.fields = fields;
     ctx.grid = grid;
     ctx.track_totals = track;
-    for r in &mut areas {
-        r.x += x;
-        r.y += sect.header;
+    laid
+}
+
+/// Whether something of the header or footer `blocks` may stand in the way of the text of the page: a text frame, or a floating
+/// object that text goes around. (Those in its tables go with their cells.)
+fn holds_objects(ctx: &Ctx, blocks: &Blocks) -> bool {
+    let wraps = |float: &Float| !matches!(float.wrap, Wrap::Inline | Wrap::BehindText | Wrap::InFrontOfText);
+    blocks.iter().filter_map(|b| b.as_para()).any(|p| {
+        frame_of(ctx, p).is_some_and(|fr| wraps(&frame_float(&fr))) || p.objects.iter().any(|o| floating(o).is_some_and(|(.., float)| wraps(float)))
+    })
+}
+
+/// The areas of `laid` other than its tables' that reach into the `body` of the page, `laid` being a header or a footer with its
+/// corner at `corner`. None when they leave the text no room there: it runs over them then, rather than on to the next page, which
+/// has them too.
+fn objects_in_body(laid: BoxLayout, corner: (f32, f32), body: Rect) -> Vec<WrapArea> {
+    let BoxLayout { wraps, apart, .. } = laid;
+    let on_page = wraps.into_iter().chain(apart).filter(|a| a.4 != AreaKind::Table).map(|mut a| {
+        (a.0.x, a.0.y) = (a.0.x + corner.0, a.0.y + corner.1);
+        a
+    });
+    let mut areas: Vec<WrapArea> = on_page.filter(|a| a.0.bottom() > body.y && a.0.y < body.bottom()).collect();
+    areas.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    // The highest part of the body that none of them takes from side to side; text beside one needs an inch.
+    let (mut room, mut free) = (0.0f32, body.y);
+    for (r, top_bottom, ..) in &areas {
+        if *top_bottom || (r.x - body.x < 72.0 && body.right() - r.right() < 72.0 && r.x < body.right() && r.right() > body.x) {
+            room = room.max(r.y - free);
+            free = free.max(r.bottom());
+        }
     }
-    ctx.header_tables.insert(key, areas.clone());
+    if room.max(body.bottom() - free) < 36.0 { Vec::new() } else { areas }
+}
+
+/// What the text of the current page keeps clear of in its header.
+pub(crate) fn header_areas(ctx: &mut Ctx, pb: &PageBuilder) -> Arc<PartAreas> {
+    let Some((key, page)) = page_key(ctx, pb).zip(pb.pages.last()) else { return Default::default() };
+    if let Some(areas) = ctx.header_areas.get(&key) {
+        return Arc::clone(areas);
+    }
+    let hf = Arc::clone(&ctx.hf);
+    let areas = Arc::new(header_areas_of(ctx, &hf, page, key.2).unwrap_or_default());
+    ctx.header_areas.insert(key, Arc::clone(&areas));
     areas
+}
+
+fn header_areas_of(ctx: &mut Ctx, hf: &HfLinks, page: &Page, first: bool) -> Option<PartAreas> {
+    let (_, sect) = hf.sections.get(page.section)?;
+    if sect.text_direction.is_turned() {
+        return None;
+    }
+    let set = hf.heads.set(page.section);
+    let slot = header_footer_slot(sect, first, ctx.doc.settings.even_odd_headers, page.number);
+    let id = part_for_slot(set, slot)?;
+    let blocks = ctx.doc.parts.get(&id)?.blocks.clone();
+    let floats = blocks.iter().any(|b| matches!(&**b, Block::Table(t) if t.props.float.is_some()));
+    if !floats && !holds_objects(ctx, &blocks) {
+        return None;
+    }
+    let header_measured = measured_for_body(sect, set, slot, id);
+    let corner = (sect.margin_left + sect.gutter, sect.header);
+    let frame = PageFrame { sect, margin_area: Some((page.body.y, page.body.bottom())), origin: corner, number: page.number, mirror: ctx.mirror };
+    let laid = lay_apart(ctx, hf.defining_width(false, page.section, Some(id)), page.number, |ctx| {
+        ctx.fields.page_format = sect.page_num_format;
+        lay_header_box(ctx, frame, sect.header, page.body.y, header_measured, |ctx, frame| {
+            let laid = layout_box(ctx, BoxInput::other(StoryRef::Part(id), &blocks, sect.text_width(), 0, Some(frame)));
+            (laid.height, laid)
+        })
+    });
+    let table = |r: &Rect| (Rect { x: r.x + corner.0, y: r.y + corner.1, ..*r }, false, None, WrapText::BothSides, AreaKind::Table);
+    Some(PartAreas { tables: laid.table_areas.iter().map(table).collect(), objects: objects_in_body(laid, corner, page.body) })
+}
+
+/// What the text of the current page keeps clear of in its footer: with its objects, the tables placed on the page there.
+pub(crate) fn footer_areas(ctx: &mut Ctx, pb: &PageBuilder) -> Arc<PartAreas> {
+    let Some((key, page)) = page_key(ctx, pb).zip(pb.pages.last()) else { return Default::default() };
+    if let Some(areas) = ctx.footer_areas.get(&key) {
+        return Arc::clone(areas);
+    }
+    let hf = Arc::clone(&ctx.hf);
+    let areas = Arc::new(footer_areas_of(ctx, &hf, page, key.2).unwrap_or_default());
+    ctx.footer_areas.insert(key, Arc::clone(&areas));
+    areas
+}
+
+fn footer_areas_of(ctx: &mut Ctx, hf: &HfLinks, page: &Page, first: bool) -> Option<PartAreas> {
+    let (_, sect) = hf.sections.get(page.section)?;
+    if sect.text_direction.is_turned() {
+        return None;
+    }
+    let id = part_for_slot(hf.feet.set(page.section), header_footer_slot(sect, first, ctx.doc.settings.even_odd_headers, page.number))?;
+    let blocks = ctx.doc.parts.get(&id)?.blocks.clone();
+    let on_page = |b: &Arc<Block>| matches!(&**b, Block::Table(t) if t.props.float.is_some_and(|f| f.v_rel == Anchor::Page));
+    if !blocks.iter().any(on_page) && !holds_objects(ctx, &blocks) {
+        return None;
+    }
+    let x = sect.margin_left + sect.gutter;
+    let (mut laid, corner) = lay_apart(ctx, hf.defining_width(true, page.section, Some(id)), page.number, |ctx| {
+        let story = StoryRef::Part(id);
+        let high = layout_box(ctx, BoxInput::other(story, &blocks, sect.text_width(), 0, None)).height;
+        let corner = (x, sect.page_h - sect.footer - high);
+        let frame = PageFrame { sect, margin_area: None, origin: corner, number: page.number, mirror: ctx.mirror };
+        (layout_box(ctx, BoxInput::other(story, &blocks, sect.text_width(), 0, Some(frame))), corner)
+    });
+    let mut tables = std::mem::take(&mut laid.page_table_wraps);
+    for (rect, ..) in &mut tables {
+        (rect.x, rect.y) = (rect.x + corner.0, rect.y + corner.1);
+    }
+    Some(PartAreas { tables, objects: objects_in_body(laid, corner, page.body) })
 }
 
 /// Whether a header, a footer or a text box shows a `PAGEREF` field, which they resolve from the

@@ -1,75 +1,13 @@
-use super::boxes::{BoxInput, clear_of_float_tables, layout_box};
-use super::ctx::{Ctx, with_pct_base};
-use super::floats::{AreaKind, WrapArea, align_in, body_wraps, rel_exclusions};
-use super::flow::again;
-use super::headers::{begins_section, header_items_cap, header_table_areas, placed_cost};
+use super::boxes::clear_of_float_tables;
+use super::ctx::Ctx;
+use super::floats::{AreaKind, WrapArea, align_in, body_wraps, part_objects, rel_exclusions};
+use super::frames;
+use super::headers::{footer_areas, header_areas, header_items_cap, placed_cost};
 use super::notes::table_notes;
 use super::page::{PageBuilder, PageFrame, page_frame};
 use super::para::block_spans;
 use super::placed::Placed;
-use super::{Anchor, Arc, HeightRule, Path, Rect, StoryRef, TableFloat, ViewMode, WrapText, table};
-
-/// Footer page tables wrap only the intersecting body lines, which resume below them.
-pub(crate) fn footer_table_wraps(ctx: &mut Ctx, pb: &PageBuilder) -> Vec<WrapArea> {
-    if pb.web || ctx.opts.view == ViewMode::Read {
-        return Vec::new();
-    }
-    let Some(page) = pb.pages.last() else { return Vec::new() };
-    let hf = Arc::clone(&ctx.hf);
-    let first = begins_section(&hf.sections, pb.pages.iter().rev().nth(1), page);
-    let key = (page.section, page.number, first);
-    if let Some(areas) = ctx.footer_wraps.get(&key) {
-        return areas.clone();
-    }
-    ctx.footer_wraps.insert(key, Vec::new());
-    let doc = ctx.doc;
-    let Some((_, sect)) = hf.sections.get(page.section) else { return Vec::new() };
-    if sect.text_direction.is_turned() {
-        return Vec::new();
-    }
-    let set = hf.feet.set(page.section);
-    let id = if sect.title_page && first {
-        set.first
-    } else if doc.settings.even_odd_headers && page.number.is_multiple_of(2) {
-        set.even.or(set.default)
-    } else {
-        set.default
-    };
-    let Some(id) = id else { return Vec::new() };
-    let Some(part) = doc.parts.get(&id) else { return Vec::new() };
-    let blocks = part.blocks.clone();
-    let x = sect.margin_left + sect.gutter;
-    let base = hf.defining_width(true, page.section, Some(id));
-    let counters = std::mem::take(&mut ctx.counters);
-    let boxes = std::mem::take(&mut ctx.boxes);
-    let chains = std::mem::take(&mut ctx.chains);
-    let fields = ctx.fields.clone();
-    let grid = std::mem::take(&mut ctx.grid);
-    let track = std::mem::replace(&mut ctx.track_totals, false);
-    ctx.fields.page = page.number;
-    let areas = again(ctx, 0, |ctx| {
-        with_pct_base(ctx, base, |ctx| {
-            let story = StoryRef::Part(id);
-            let h = layout_box(ctx, BoxInput::other(story, &blocks, sect.text_width(), 0, None)).height;
-            let y = sect.page_h - sect.footer - h;
-            let frame = PageFrame { sect, margin_area: None, origin: (x, y), number: page.number, mirror: ctx.mirror };
-            let mut areas = layout_box(ctx, BoxInput::other(story, &blocks, sect.text_width(), 0, Some(frame))).page_table_wraps;
-            for (rect, ..) in &mut areas {
-                rect.x += x;
-                rect.y += y;
-            }
-            areas
-        })
-    });
-    ctx.counters = counters;
-    ctx.boxes = boxes;
-    ctx.chains = chains;
-    ctx.fields = fields;
-    ctx.grid = grid;
-    ctx.track_totals = track;
-    ctx.footer_wraps.insert(key, areas.clone());
-    areas
-}
+use super::{Anchor, HeightRule, Path, Rect, StoryRef, TableFloat, WrapText, table};
 
 /// The room a table in the text needs to start after a paragraph: its own space above, its repeated
 /// header rows and the room its first row can start in (whole, or the part that splits off). A paragraph kept
@@ -94,7 +32,7 @@ pub(crate) fn table_start_need(ctx: &mut Ctx, t: &wordcraft_doc::Table, block: u
     start_need_from_layout(ctx.doc, t, &tl, headers, legacy_headers_only)
 }
 
-fn table_page_break_before(doc: &wordcraft_doc::Document, t: &wordcraft_doc::Table) -> bool {
+pub(crate) fn table_page_break_before(doc: &wordcraft_doc::Document, t: &wordcraft_doc::Table) -> bool {
     t.rows
         .first()
         .and_then(|r| r.cells.first())
@@ -308,6 +246,7 @@ pub(crate) fn place_table(ctx: &mut Ctx, pb: &mut PageBuilder, t: &wordcraft_doc
         pb.new_page(block, body_top);
         ctx.fields.page = pb.number;
     }
+    frames::before_table(ctx, pb, block, body_top);
     let width = pb.col_w();
     let mut tl = table::layout_table(ctx, StoryRef::Body, t, &[block as u32], width, 1, false);
     if let Some(f) = t.props.float.filter(|_| !pb.web) {
@@ -704,7 +643,7 @@ fn place_floating_table(ctx: &mut Ctx, pb: &mut PageBuilder, tl: &table::TableLa
             _ => (pb.y, 0.0),
         };
         let x = float_table_x(pb, w, f, legacy, ctx.mirror);
-        let mut obstacles = if f.overlap { Vec::new() } else { header_table_areas(ctx, pb) };
+        let mut obstacles = if f.overlap { Vec::new() } else { header_areas(ctx, pb).tables.iter().map(|a| a.0).collect() };
         obstacles.extend_from_slice(&pb.float_tables);
         // Moved below another, it keeps its distance from the text's edge, half its border in.
         let r = clear_of_float_tables(
@@ -861,13 +800,16 @@ fn fit_inline_fragment(
     let early = pb.early.get(&pb.pages.len().saturating_sub(1)).map_or(&[][..], Vec::as_slice);
     let applies =
         |i: usize, r: &Rect, y: f32| i >= pb.seeded || (table_start && r.y <= y + 0.01) || early.get(i).is_none_or(|(anchor, ..)| *anchor <= block);
-    if fixed_x.is_none() && !pb.excl.iter().enumerate().any(|(i, (r, _, _, _, kind))| drawing(*kind) && applies(i, r, y) && hits(r, y, height_at(y)))
-    {
+    let in_the_way = |(i, (r, _, _, _, kind)): (usize, &WrapArea)| drawing(*kind) && applies(i, r, y) && hits(r, y, height_at(y));
+    if fixed_x.is_none() && !part_objects(ctx, pb).iter().any(|(r, ..)| hits(r, y, height_at(y))) && !pb.excl.iter().enumerate().any(in_the_way) {
         return None;
     }
 
+    // The tables of the footer come first, then the objects of the header and the footer, which are there like the drawings of the
+    // body from the page's start.
     let page_wraps = body_wraps(ctx, pb);
-    let fixed_count = page_wraps.len() - pb.excl.len();
+    let fixed_count = footer_areas(ctx, pb).tables.len();
+    let known_count = page_wraps.len() - pb.excl.len();
     let mut all: Vec<WrapArea> = Vec::new();
     let mut contour_edges = None;
     let (mut prefix_probes, mut resume_probes) = (MAX_CONTOUR_PROBES, MAX_CONTOUR_PROBES);
@@ -879,7 +821,7 @@ fn fit_inline_fragment(
         let known = all.len();
         all.clear();
         all.extend(
-            page_wraps.iter().enumerate().filter(|(i, (r, ..))| i.checked_sub(fixed_count).is_none_or(|k| applies(k, r, y))).map(|(_, a)| a.clone()),
+            page_wraps.iter().enumerate().filter(|(i, (r, ..))| i.checked_sub(known_count).is_none_or(|k| applies(k, r, y))).map(|(_, a)| a.clone()),
         );
         if all.len() != known {
             contour_edges = None;
@@ -907,7 +849,10 @@ fn fit_inline_fragment(
                 return None;
             }
             let spans = block_spans(&exclusions, height, bounds).ok()?;
-            if spans.iter().any(|&(a, b)| a <= preferred_left && preferred_right <= b) {
+            // Beside an object at its left its indent counts from there, one to the left too, and also where it would clear the
+            // object without it. Where that leaves no room for it, it goes below (measured in Word).
+            let behind = |a: f32| if fixed_x.is_none() && a > left + 0.01 { table.indent } else { 0.0 };
+            if spans.iter().any(|&(a, b)| a <= preferred_left && preferred_right <= b && behind(a) == 0.0) {
                 return Some(preferred);
             }
             if fixed_x.is_some() {
@@ -918,7 +863,8 @@ fn fit_inline_fragment(
                 .filter_map(|(a, b)| {
                     let lo = a.max(left) - paint_left;
                     let hi = b.min(right) - paint_right;
-                    (lo <= hi).then(|| preferred.clamp(lo, hi))
+                    let own = lo + behind(a);
+                    (lo <= hi && own <= hi).then(|| if own == lo { preferred.clamp(lo, hi) } else { own })
                 })
                 .min_by(|a, b| (a - preferred).abs().total_cmp(&(b - preferred).abs()))
         };
@@ -1009,7 +955,7 @@ pub(crate) fn below(excl: &[WrapArea], mut y: f32, x0: f32, x1: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Document, Paragraph, work};
+    use crate::{Arc, Document, Paragraph, work};
     use wordcraft_doc::Table;
     use wordcraft_doc::props::{Border, BorderStyle, Borders, VAlign, VMerge};
 

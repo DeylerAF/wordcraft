@@ -691,6 +691,38 @@ fn inline_table_fits_the_painted_outer_borders_on_either_side_of_a_drawing() {
     }
 }
 
+/// The indent of a table counts from the object at the left of it, one to the left too, and from the column's edge where the
+/// object is at its right. Where it would not fit then, the table goes below (all measured in Word).
+#[test]
+fn inline_table_beside_a_drawing_keeps_its_indent() {
+    let cases = [
+        (0.0, false, true),
+        (10.0, false, true),
+        (-10.0, false, true),
+        (-50.0, false, true),
+        (60.0, false, true),
+        (250.0, false, true),
+        (350.0, false, false),
+        (450.0, false, false),
+        (60.0, true, true),
+    ];
+    for (indent, drawing_on_right, beside) in cases {
+        let mut doc = cover(Wrap::Square, WrapText::BothSides, false);
+        let Block::Para(p) = Arc::make_mut(&mut doc.body[0]) else { panic!("expected cover paragraph") };
+        let InlineObject::Image { float, h, .. } = &mut p.objects[0] else { panic!("expected cover picture") };
+        (float.x, *h) = (if drawing_on_right { 336.0 } else { 0.0 }, 200.0);
+        let table = table(&mut doc, 60.0, 1);
+        table.props.borders = Some(Borders::default());
+        table.props.indent = Some(indent);
+        let layout = lay(&doc);
+        let page = &layout.pages[0];
+        let (picture, cell) = (drawing(&layout), cells(&layout, 0)[0].1);
+        assert_eq!(cell.y < picture.bottom(), beside, "an indent of {indent}: beside it");
+        let from = if drawing_on_right || !beside { page.body.x } else { picture.right() + GAP };
+        assert!((cell.x - from - indent).abs() < EPS, "an indent of {indent}: {} behind {from}", cell.x - from);
+    }
+}
+
 #[test]
 fn inline_table_clears_horizontal_wave_caps_beside_a_drawing() {
     for drawing_on_right in [false, true] {

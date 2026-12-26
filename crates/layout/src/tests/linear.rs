@@ -595,3 +595,23 @@ fn grouped_vertical_merges_across_page_breaks_lay_out_in_linear_time() {
         assert_layout_linear(name, 80, |n| grouped(n, valign, dir), &opts);
     }
 }
+
+/// Text frames in a row go with the paragraph after them: they are laid out once, with the first of them.
+#[test]
+fn text_frames_in_a_row_are_laid_out_in_linear_time() {
+    use wordcraft_doc::props::TextFrame;
+    let frames = |n: usize| {
+        let text: Vec<String> = (0..=n).map(|i| format!("Paragraph {i}")).collect();
+        let mut d = Document::from_text(&text.join("\n"));
+        for i in 0..n {
+            // Each has another width: they are frames of their own.
+            let w = Some(100.0 + (i % 7) as f32);
+            let frame = TextFrame { w, h_anchor: "text".into(), v_anchor: "text".into(), wrap: "around".into(), ..Default::default() };
+            d.para_mut(StoryRef::Body, &Path::top(i)).unwrap().props.frame = Some(frame);
+        }
+        d
+    };
+    let opts = LayoutOptions::default();
+    assert_eq!(lay(&frames(SCALE * 100), &opts).pages.len(), 1, "they are all at the top of the paragraph after them");
+    assert_layout_linear("text frames in a row", 300, frames, &opts);
+}

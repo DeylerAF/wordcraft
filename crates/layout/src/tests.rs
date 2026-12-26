@@ -12,16 +12,20 @@ mod budget;
 mod cell_floats;
 mod cell_para_shading;
 mod column_start;
+mod column_tops;
 mod combining_marks;
 mod complex;
+mod cut_off;
 mod float_space_before;
 mod float_top;
 mod footer_legacy_float;
+mod frames;
 mod grid;
 mod header_legacy_float;
 mod inline_table_wrap;
 mod joined;
 mod keep_next_section;
+mod letters_beside;
 mod ligature;
 mod line_end_kern;
 pub(crate) mod linear;
@@ -8959,6 +8963,55 @@ fn drop_cap_indents_its_lines() {
     assert!(g < -20.0, "dy {g}");
 }
 
+/// The marks of a bookmark before the first letter are none of the letters and take no room: the drop cap is as it is
+/// without them, and what comes behind it is found where it is in the text.
+#[test]
+fn a_drop_cap_hangs_past_the_marks_before_it() {
+    crate::test_fonts();
+    let small = wordcraft_doc::CharProps { size: Some(11.0), ..Default::default() };
+    let laid = |marks: usize, hidden: bool, own: Option<wordcraft_doc::props::DropCapLetter>| {
+        let mut p = wordcraft_doc::Paragraph::with_text(&"\u{201c}Every line of it wraps around the letters. ".repeat(6), small.clone());
+        for i in 0..marks {
+            // (Of a run as large as the letters of a file are.)
+            let large = wordcraft_doc::CharProps { size: Some(80.0), ..Default::default() };
+            let mark = if i % 2 == 0 { InlineObject::BookmarkStart { name: "a".into() } } else { InlineObject::BookmarkEnd { name: "a".into() } };
+            p.insert_object(0, mark, &large).unwrap();
+        }
+        let first = marks * wordcraft_doc::para::OBJ.len_utf8();
+        if hidden {
+            p.format(first, first + '\u{201c}'.len_utf8() + 1, &|c| c.hidden = Some(true)).unwrap();
+        }
+        (p.props.drop_cap, p.props.drop_cap_letter) = (Some(3), own);
+        let mut d = Document::from_text("x");
+        d.body = vec![wordcraft_doc::para_block(p)];
+        let l = lay(&d);
+        let found = l.pages[0].items.iter().find_map(|i| if let Placed::Lines { para, .. } = i { Some(para.clone()) } else { None });
+        found.expect("lines")
+    };
+    let two = wordcraft_doc::props::DropCapLetter { letters: 2, size: 0.0, line: 0.0, raise: 0.0, others: Vec::new() };
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    for own in [None, Some(two)] {
+        let without = laid(0, false, own.clone());
+        let (letters, lines, indent) = without.drop_cap.expect("a drop cap");
+        let (size, height, raise) = without.drop_cap_in_file().expect("one in a file");
+        for marks in 1..=3 {
+            let with = laid(marks, false, own.clone());
+            let (n, l, i) = with.drop_cap.expect("a drop cap");
+            assert_eq!((n, l), (letters + marks, lines), "{own:?} {marks}");
+            assert!(near(i, indent) && near(with.drop_cap_w, without.drop_cap_w) && near(with.height, without.height), "{own:?} {marks}");
+            let file = with.drop_cap_in_file().expect("one in a file");
+            assert!(near(file.0, size) && near(file.1, height) && near(file.2, raise), "{own:?} {marks}: {file:?}");
+            let (a, b) = (&with.lines[0], &without.lines[0]);
+            assert_eq!((a.start, a.stop), (0, b.stop + marks * wordcraft_doc::para::OBJ.len_utf8()), "{own:?} {marks}: what the line holds");
+            let glyphs = |pl: &para::ParaLayout| pl.glyphs.iter().map(|g| (g.dx.round(), g.dy.round())).collect::<Vec<_>>();
+            assert_eq!(glyphs(&with), glyphs(&without), "{own:?} {marks}");
+        }
+    }
+    // Letters that are not shown are no drop cap, and what is left of them leaves no room for one.
+    let hidden = laid(1, true, Some(wordcraft_doc::props::DropCapLetter { letters: 2, size: 0.0, line: 0.0, raise: 0.0, others: Vec::new() }));
+    assert_eq!((hidden.drop_cap, hidden.drop_cap_w), (None, 0.0));
+}
+
 /// #7934: when the opening paragraph is only one line, the next paragraphs can still
 /// start beside its initial. Once below the letter they have the whole column again.
 #[test]
@@ -9084,15 +9137,15 @@ fn a_drop_cap_that_a_file_sized_is_drawn_so() {
     let (size, line, raise) = pl.drop_cap_in_file().unwrap();
     assert_eq!(size, 57.5);
     let (first, third) = (&pl.lines[0], &pl.lines[2]);
-    assert!((line - (third.top + third.height - first.top)).abs() < 0.01);
+    // (A little less, so that the fourth line begins below it.)
+    let three = third.top + third.height - first.top;
+    assert!(line < three && line > three - 0.08 && (line * 20.0 - (line * 20.0).round()).abs() < 0.01, "{line} {three}");
     let framed = drop_cap_layout(|p| {
         (p.drop_cap, p.line_spacing) = (None, Some(LineSpacing::Exactly(line)));
     });
-    let letters = &pl.styles[pl.clusters[0].style as usize];
-    let feet =
-        if letters.ascent + letters.descent > line { line * letters.ascent / (letters.ascent + letters.descent) } else { line - letters.descent };
-    assert!((feet - raise - (third.baseline - first.top)).abs() < 0.01, "{feet} {raise}");
-    assert!(framed.lines[0].height == line);
+    let own = &framed.lines[0];
+    assert!((own.baseline - own.top - raise - (third.baseline - first.top)).abs() < 0.01, "{own:?} {raise}");
+    assert!(own.height == line);
 }
 
 /// Letters of several sizes: each is drawn in its own, one after another, and one raised in its line stands higher.
@@ -9127,19 +9180,68 @@ fn the_letters_of_a_drop_cap_are_each_of_their_size() {
     assert_eq!(several.drop_cap_in_file(), alike.drop_cap_in_file());
 }
 
-/// Letters taller than their exact line stand out of it above and below.
+/// An exact line has its baseline at four fifths of its height, whatever stands in it (Word: letters of 60 pt in lines of 50,
+/// 60, 67, 100 and 120 pt, and small ones beside them that keep it when the large ones are raised or lowered).
 #[test]
-fn letters_taller_than_an_exact_line_stand_in_its_middle() {
+fn an_exact_line_has_its_baseline_at_four_fifths_of_it() {
     use wordcraft_doc::props::LineSpacing;
 
-    let baseline = |height: f32| {
-        let pl = drop_cap_layout(|p| (p.drop_cap, p.line_spacing) = (None, Some(LineSpacing::Exactly(height))));
-        (pl.lines[0].baseline / height, pl.lines[0].text_desc)
-    };
-    let (roomy, descent) = baseline(60.0);
-    assert!((roomy - (60.0 - descent) / 60.0).abs() < 0.001);
-    let ((tight, _), (tighter, _)) = (baseline(8.0), baseline(4.0));
-    assert!((tight - tighter).abs() < 0.001 && (0.7..0.9).contains(&tight), "{tight} {tighter}");
+    for size in [8.0, 60.0] {
+        for (height, position) in [(4.0, 0.0), (30.0, 0.0), (60.0, 0.0), (120.0, 0.0), (120.0, 12.0), (50.0, -12.0)] {
+            let look = wordcraft_doc::CharProps { size: Some(size), position: Some(position), ..Default::default() };
+            let mut p = wordcraft_doc::Paragraph::with_text("HT", look);
+            p.props.line_spacing = Some(LineSpacing::Exactly(height));
+            let mut d = Document::from_text("x");
+            d.body = vec![wordcraft_doc::para_block(p), wordcraft_doc::para_block(wordcraft_doc::Paragraph::default())];
+            let l = lay(&d);
+            let line =
+                l.pages[0].items.iter().find_map(|i| if let Placed::Lines { para, .. } = i { Some(para.lines[0].clone()) } else { None }).unwrap();
+            assert!((line.baseline - line.top - height * 0.8).abs() < 0.001 && line.height == height, "{size} in {height}: {line:?}");
+            assert_eq!(line.leading, 0.0, "all of its height is its own");
+        }
+    }
+}
+
+/// A picture on an exact line stands on its baseline too, and what is above the line isn't drawn (Word: pictures of 20 to 100 pt
+/// on lines of 40, alone and beside text).
+#[test]
+fn a_picture_on_an_exact_line_is_cut_at_the_top_of_the_line() {
+    use display::Draw;
+    use wordcraft_doc::props::LineSpacing;
+
+    for (h, cut) in [(20.0, false), (40.0, true), (100.0, true)] {
+        for text in ["", " Hx"] {
+            let mut d = Document::from_text(text);
+            let media = d.add_media(vec![0u8; 8], "png");
+            let picture = InlineObject::Image {
+                media,
+                w: 60.0,
+                h,
+                alt: String::new(),
+                float: Default::default(),
+                crop: [0.0; 4],
+                ole: None,
+                fx: Default::default(),
+            };
+            d.insert_object(&Pos::body(0, 0), picture, &Default::default()).unwrap();
+            let Block::Para(p) = Arc::make_mut(&mut d.body[0]) else { panic!("a paragraph") };
+            p.props.line_spacing = Some(LineSpacing::Exactly(40.0));
+            let l = lay(&d);
+            let (line, y) = l.pages[0]
+                .items
+                .iter()
+                .find_map(|i| if let Placed::Lines { para, y, .. } = i { Some((para.lines[0].clone(), *y)) } else { None })
+                .unwrap();
+            assert_eq!((line.height, line.baseline - line.top), (40.0, 32.0), "{h} {text:?}");
+            let draws = display::page_display(&d, &l.pages[0], &Default::default());
+            let image = |draws: &[Draw]| draws.iter().find_map(|d| if let Draw::Image { rect, .. } = d { Some(*rect) } else { None });
+            let clip = draws.iter().find_map(|d| if let Draw::Clip { rect, items } = d { image(items).map(|image| (*rect, image)) } else { None });
+            assert_eq!(clip.is_some(), cut, "{h} {text:?}");
+            let image = clip.map(|(_, image)| image).or_else(|| image(&draws)).unwrap();
+            assert!((image.bottom() - (y + 32.0)).abs() < 0.01 && image.h == h, "{h} {text:?}: {image:?}");
+            assert!(clip.is_none_or(|(clip, _)| (clip.y - y).abs() < 0.01 && (clip.h - 40.0).abs() < 0.01), "{h} {text:?}: {clip:?}");
+        }
+    }
 }
 
 /// #2601: Drop Cap Options. Dropped indents the first lines by the letter's width plus the
@@ -9173,6 +9275,17 @@ fn drop_cap_options_place_the_letter() {
     assert!((letter_x(&margin) + margin.drop_cap_w + 9.0).abs() < 0.5, "the letter hangs left of the text: {}", letter_x(&margin));
     assert!(margin.glyphs.first().is_some_and(|g| g.dy < -20.0), "still dropped toward the third line");
 
+    // Indented, the letter still stands with its right edge the distance left of the page's text edge; the lines keep their indent.
+    let indented = drop_cap_layout(|p| {
+        p.drop_cap_margin = Some(true);
+        p.drop_cap_distance = Some(9.0);
+        p.indent_left = Some(36.0);
+    });
+    assert!((letter_x(&indented) + indented.drop_cap_w + 9.0).abs() < 0.5, "indented, the letter is in the margin: {}", letter_x(&indented));
+    for k in 0..4 {
+        assert!((x0(&indented, k) - 36.0).abs() < 0.5, "indented, line {k} is at its indent: {}", x0(&indented, k));
+    }
+
     let font = drop_cap_layout(|p| p.drop_cap_font = Some("Liberation Mono".into()));
     let cap_style = font.clusters.first().and_then(|c| font.styles.get(c.style as usize)).map(|s| s.rc.font.clone());
     assert_eq!(cap_style.as_deref(), Some("Liberation Mono"));
@@ -9181,9 +9294,8 @@ fn drop_cap_options_place_the_letter() {
 }
 
 /// #2601: the letter's own font applies to complex-script and East Asian first letters too. In
-/// margin, the letter sits in the left margin for any alignment or first-line indent: its right
-/// edge is the distance left of the text column (of the first line's start, if that hangs further
-/// left), never beside centred text or inside the column.
+/// margin, the letter sits in the left margin for any alignment and any indent: its right edge is
+/// the distance left of the text column.
 #[test]
 fn drop_cap_font_covers_scripts_and_alignment_keeps_the_gap() {
     use wordcraft_doc::props::Align;
@@ -9193,16 +9305,17 @@ fn drop_cap_font_covers_scripts_and_alignment_keeps_the_gap() {
     assert_eq!(rc.font_cs, "Liberation Mono");
     assert_eq!(rc.font_ea.as_deref(), Some("Liberation Mono"));
 
-    // (alignment, left indent, first-line indent, the column's edge the letter hangs from)
+    // (Alignment, left indent, first-line indent.) Word keeps a letter in the margin at the text's edge whatever they are; the
+    // letter used to hang from the paragraph's first line instead.
     let cases = [
-        (Align::Left, 0.0, 0.0, 0.0),
-        (Align::Center, 0.0, 0.0, 0.0),
-        (Align::Right, 0.0, 0.0, 0.0),
-        (Align::Left, 0.0, 36.0, 0.0),
-        (Align::Center, 18.0, 36.0, 18.0),
-        (Align::Left, 36.0, -36.0, 0.0),
+        (Align::Left, 0.0, 0.0),
+        (Align::Center, 0.0, 0.0),
+        (Align::Right, 0.0, 0.0),
+        (Align::Left, 0.0, 36.0),
+        (Align::Center, 18.0, 36.0),
+        (Align::Left, 36.0, -36.0),
     ];
-    for (align, left, first, edge) in cases {
+    for (align, left, first) in cases {
         let pl = drop_cap_layout(|p| {
             p.align = Some(align);
             p.indent_left = Some(left);
@@ -9213,9 +9326,8 @@ fn drop_cap_font_covers_scripts_and_alignment_keeps_the_gap() {
         let text_x = pl.lines.first().and_then(|l| l.xs.first().copied()).unwrap_or(f32::NAN);
         let letter_right = text_x + pl.glyphs.first().map(|g| g.dx).unwrap_or(f32::NAN) + pl.drop_cap_w;
         assert!(
-            (letter_right - (edge - 9.0)).abs() < 0.5,
-            "{align:?}, indents {left}/{first}: letter's right edge {letter_right}, expected {} (text at {text_x})",
-            edge - 9.0
+            (letter_right + 9.0).abs() < 0.5,
+            "{align:?}, indents {left}/{first}: letter's right edge {letter_right}, expected -9 (text at {text_x})"
         );
     }
 }
@@ -10311,7 +10423,7 @@ fn multiple_line_spacing_adds_its_leading_below_the_text() {
             );
         }
     }
-    // Exact spacing still keeps the descent below the baseline.
+    // An exact line has its baseline at four fifths of it instead.
     let mut d = Document::from_text("Exact");
     if let Some(wordcraft_doc::Block::Para(p)) = d.body.get_mut(0).map(std::sync::Arc::make_mut) {
         p.props.line_spacing = Some(LineSpacing::Exactly(30.0));
@@ -10319,7 +10431,7 @@ fn multiple_line_spacing_adds_its_leading_below_the_text() {
     let l = lay(&d);
     let Some(Placed::Lines { para, .. }) = l.pages[0].items.iter().find(|i| matches!(i, Placed::Lines { .. })) else { panic!() };
     let line = &para.lines[0];
-    assert!((line.top + line.height - line.baseline - para.styles[0].descent).abs() < 0.01);
+    assert!((line.baseline - line.top - 24.0).abs() < 0.01, "{line:?}");
 }
 
 #[test]
@@ -15698,10 +15810,11 @@ fn comment_balloons_survive_hostile_comments() {
     }
 }
 
-/// The first paragraph's lines on page one: (top, bottom, left, right), relative to its column.
+/// The first paragraph's lines on page one: (top, bottom, left, right), relative to its column. The room that the line spacing
+/// adds below the letters is no part of the row beside an object (measured in Word), and is left out.
 fn line_spans(l: &DocLayout) -> Vec<(f32, f32, f32, f32)> {
     let Some(Placed::Lines { para, .. }) = l.pages[0].items.iter().find(|i| matches!(i, Placed::Lines { .. })) else { return Vec::new() };
-    para.lines.iter().map(|ln| (ln.top, ln.top + ln.height, ln.left, ln.right)).collect()
+    para.lines.iter().map(|ln| (ln.top, ln.top + ln.height - ln.leading, ln.left, ln.right)).collect()
 }
 
 /// A shape floating at the column's top-left with `wrap`, beside a long paragraph.
@@ -17783,12 +17896,12 @@ fn turned_cells_honour_hide_mark_for_closing_break_and_empty_last_paragraph() {
     assert!(shown_h > 45.0, "without hideMark the mark line overflows 20pt and grows the row: {shown_h}");
 }
 
-/// A text frame in a header, footer or cell (NIH's footers put the page number in one, centred,
-/// with the footer text wrapping around it) is placed apart: it takes no room in the flow, sits
-/// where its alignment says, and the text beside it keeps clear of it. WordCraft laid it out as
-/// an ordinary paragraph, a line of its own above the footer text.
+/// A text frame in a header or footer (NIH's footers put the page number in one, centred, with the
+/// footer text wrapping around it) is placed apart: it takes no room in the flow, sits where its
+/// alignment says, and the text beside it keeps clear of it. In a table cell Word has no frames:
+/// its paragraph is in line with the text of the cell.
 #[test]
-fn a_text_frame_in_a_cell_floats_beside_the_text() {
+fn a_text_frame_floats_in_a_footer_and_is_in_line_in_a_cell() {
     crate::test_fonts();
     use wordcraft_doc::props::TextFrame;
     let mut d = Document::from_text("Above");
@@ -17803,12 +17916,19 @@ fn a_text_frame_in_a_cell_floats_beside_the_text() {
     });
     let text = wordcraft_doc::Paragraph::with_text("Cell text", Default::default());
     t.rows[0].cells[0].blocks = vec![wordcraft_doc::para_block(framed), wordcraft_doc::para_block(text)];
+    let id = d.add_part(wordcraft_doc::PartKind::Footer, t.rows[0].cells[0].blocks.clone());
+    d.last_section.footers.default = Some(id);
     d.insert_block(StoryRef::Body, &Path::top(1), wordcraft_doc::Block::Table(t)).unwrap();
     let l = lay(&d);
-    let at = |i: u32| l.caret(&Pos { story: StoryRef::Body, path: Path(vec![1, 0, 0, i]), off: 0 }).unwrap();
+    let footer = crate::hit::page_lines(&l.pages[0], StoryRef::Part(id));
+    let at = |i: usize| footer.iter().find(|h| h.path == &Path::top(i)).map(|h| (h.left, h.top)).unwrap();
     let (frame, text) = (at(0), at(1));
-    assert!((frame.top - text.top).abs() < 0.5, "the frame takes no room: {} vs {}", frame.top, text.top);
-    assert!(frame.x > text.x + 200.0, "right-aligned in the cell: {} vs {}", frame.x, text.x);
+    assert!((frame.1 - text.1).abs() < 0.5, "the frame takes no room: {} vs {}", frame.1, text.1);
+    assert!(frame.0 > text.0 + 200.0, "right-aligned in the footer: {} vs {}", frame.0, text.0);
+    let at = |i: u32| l.caret(&Pos { story: StoryRef::Body, path: Path(vec![1, 0, 0, i]), off: 0 }).unwrap();
+    let (framed, text) = (at(0), at(1));
+    assert!(text.top > framed.top + 5.0, "the framed paragraph takes its line: {} vs {}", framed.top, text.top);
+    assert!((framed.x - text.x).abs() < 0.5, "both start at the cell's edge: {} vs {}", framed.x, text.x);
 }
 
 /// A cell paragraph framed against the page (a divider page's floating table, its paragraphs
@@ -22160,7 +22280,8 @@ fn a_float_placed_above_its_anchor_wraps_the_paragraphs_before_it() {
         for it in &l.pages[0].items {
             let Placed::Lines { story: StoryRef::Body, path, para, l0, l1, x, y: top, .. } = it else { continue };
             for ln in &para.lines[*l0..*l1] {
-                let (lt, lb) = (top + ln.top, top + ln.top + ln.height);
+                // The room that the line spacing adds below the letters is no part of the row beside it (measured in Word).
+                let (lt, lb) = (top + ln.top, top + ln.top + ln.height - ln.leading);
                 if lb > r.y + 0.5 && lt < r.bottom() - 0.5 && ln.c1 > ln.c0 {
                     checked += 1;
                     assert!(x + ln.left >= r.right() - 0.5, "{v_rel:?}: paragraph {path:?}, line at {lt}, runs under the picture {r:?}");
@@ -25054,11 +25175,10 @@ fn a_kept_page_positioned_frame_takes_no_room_in_a_keep_with_next_chain() {
     assert_eq!(pages(true), unkept, "the frame's keep with next doesn't count it in the chain");
 }
 
-/// #6593 review: a page break before on a paragraph in a frame placed at its page position
-/// breaks nothing, so it doesn't start a keep-with-next chain: the kept paragraph before the frame
-/// is still in the chain, which is too long for a page.
+/// A page break before on a paragraph in a frame placed at its page position begins a new page for the frame and the text after
+/// it (measured in Word), so the keep-with-next chain ends before it.
 #[test]
-fn a_page_break_before_on_a_page_positioned_frame_does_not_start_a_chain() {
+fn a_page_break_before_on_a_page_positioned_frame_ends_the_chain_before_it() {
     use wordcraft_doc::props::{LineSpacing, TextFrame};
     crate::test_fonts();
     let pages = |break_before: bool| -> Vec<usize> {
@@ -25084,7 +25204,8 @@ fn a_page_break_before_on_a_page_positioned_frame_does_not_start_a_chain() {
         let l = lay(&d);
         (0..d.body.len()).map(|k| l.caret(&Pos::body(k, 0)).unwrap().page).collect()
     };
-    assert_eq!(pages(true), pages(false), "the frame's page break before changes nothing");
+    assert_eq!(pages(false), [0, 0, 0, 0, 1, 1, 1, 1], "without it the frame is in the chain");
+    assert_eq!(pages(true), [0, 0, 1, 1, 1, 1, 1, 1], "the frame begins the next page, and the paragraph before it stays");
 }
 
 /// #6593 review: a kept-together paragraph ending a keep-with-next chain counts its bottom border
@@ -26119,7 +26240,7 @@ fn a_body_text_frame_respects_its_anchors() {
     let l = lay(&d);
     let at = l.caret(&Pos { story: StoryRef::Body, path: Path::top(6), off: 0 }).unwrap();
     assert!((at.x - 72.0).abs() < 0.5, "margin-anchored frame x: {}", at.x);
-    assert!(at.top > 180.0, "margin-anchored frame should remain in body flow: {}", at.top);
+    assert!(at.top < 6.0, "with no vertical position it is at the top of the page: {}", at.top);
 }
 
 /// Read view reflows the text onto pages as narrow as the window, where a page-anchored frame's
@@ -26155,34 +26276,37 @@ fn a_page_anchored_frame_stays_in_the_flow_in_read_view() {
     assert!(print.x > page.w && (print.top - a.top).abs() > 1.0, "print frame at its page position: {} {}", print.x, print.top);
 }
 
-/// A page-anchored body frame with no vertical offset or alignment (`<w:framePr w:wrap="around"/>`,
-/// which reads as page anchors at 0) stays where its paragraph is: consecutive ones one below the
-/// other, not all at the page's top edge (#10287).
+/// A body frame anchored to the page or its margins with no vertical offset or alignment is at the
+/// top of what it is anchored to, its paragraphs one below the other (measured in Word). The text
+/// goes on where it was (#10287).
 #[test]
-fn a_body_frame_with_no_vertical_position_stays_in_the_flow() {
+fn a_body_frame_with_no_vertical_position_is_at_the_top_of_its_anchor() {
     crate::test_fonts();
     use wordcraft_doc::props::TextFrame;
-    let mut d = Document::new();
     let texts = ["Body 1", "Body 2", "Body 3", "Framed 1", "Framed 2", "Framed 3", "After 1"];
-    for (i, text) in texts.iter().enumerate() {
-        let mut p = wordcraft_doc::Paragraph::with_text(text, Default::default());
-        if text.starts_with("Framed") {
-            p.props.frame = Some(TextFrame { h_anchor: "page".into(), v_anchor: "page".into(), wrap: "around".into(), ..Default::default() });
+    for (anchor, (x, y)) in [("page", (0.0, 0.0)), ("margin", (72.0, 72.0))] {
+        let mut d = Document::new();
+        for (i, text) in texts.iter().enumerate() {
+            let mut p = wordcraft_doc::Paragraph::with_text(text, Default::default());
+            if text.starts_with("Framed") {
+                p.props.frame = Some(TextFrame { h_anchor: anchor.into(), v_anchor: anchor.into(), wrap: "none".into(), ..Default::default() });
+            }
+            d.insert_block(StoryRef::Body, &Path::top(i), (*wordcraft_doc::para_block(p)).clone()).unwrap();
         }
-        d.insert_block(StoryRef::Body, &Path::top(i), (*wordcraft_doc::para_block(p)).clone()).unwrap();
-    }
-    let l = lay(&d);
-    let at = |i: usize| l.caret(&Pos { story: StoryRef::Body, path: Path::top(i), off: 0 }).unwrap();
-    for i in 3..texts.len() {
-        assert!(at(i).top > at(i - 1).top, "{:?} at {} is not below {:?} at {}", texts[i], at(i).top, texts[i - 1], at(i - 1).top);
-    }
-    for (i, text) in texts.iter().enumerate().filter(|(_, t)| t.starts_with("Framed")) {
-        assert!((at(i).x - at(0).x).abs() < 0.5, "{text:?} starts at {}, the body at {}", at(i).x, at(0).x);
+        let l = lay(&d);
+        let at = |i: usize| l.caret(&Pos { story: StoryRef::Body, path: Path::top(i), off: 0 }).unwrap();
+        assert!(at(3).top - y < 6.0, "{anchor}: the first one is at the top, at {y}: {}", at(3).top);
+        for (i, text) in texts.iter().enumerate().filter(|(_, text)| text.starts_with("Framed")) {
+            assert!((at(i).x - x).abs() < 0.5, "{anchor}: {text:?} starts at {}", at(i).x);
+            assert!(i == 3 || at(i).top > at(i - 1).top, "{anchor}: {text:?} is not below the one before");
+        }
+        let step = at(2).top - at(1).top;
+        assert!((at(6).top - at(2).top - step).abs() < 0.5, "{anchor}: the text goes on below the text before the frame: {}", at(6).top);
     }
 }
 
-/// A page-anchored body frame with an x offset and a width but no vertical position keeps its
-/// horizontal place and width: it is placed at its x and its text wraps inside it, instead of
+/// A page-anchored body frame with an x offset and a width but no vertical position (it is at the
+/// page's top) keeps its horizontal place and width: it is placed at its x and its text wraps inside it, instead of
 /// being laid out at the left margin across the column (#10379). An x alignment does the same.
 #[test]
 fn a_body_frame_with_x_but_no_y_keeps_its_horizontal_place() {
@@ -26230,10 +26354,10 @@ fn a_body_frame_with_x_but_no_y_keeps_its_horizontal_place() {
     assert!(at.x > body.x + 300.0, "a right-aligned frame sits at the page's right, not the margin: {} vs {}", at.x, body.x);
 }
 
-/// Such frames with no vertical position stay in the flow where their paragraphs are, one below
-/// the other and above the text after them (#10379). One with only a width starts at the margin.
+/// Such paragraphs one after another are one frame with no vertical position: it is at the top of
+/// the page, one paragraph below the other, and the text after them goes on where it was (#10379).
 #[test]
-fn successive_body_frames_with_no_y_stay_in_order_in_the_flow() {
+fn successive_body_frames_with_no_y_are_one_frame() {
     crate::test_fonts();
     use wordcraft_doc::props::TextFrame;
     let text = "one two three four five six seven eight nine ten";
@@ -26249,15 +26373,14 @@ fn successive_body_frames_with_no_y_stay_in_order_in_the_flow() {
         }
         let l = lay(&d);
         let at = |i: usize, off: usize| l.caret(&Pos { story: StoryRef::Body, path: Path::top(i), off }).unwrap();
-        let body = at(0, 0);
-        let mut above = body.top;
+        let mut above = -1.0;
         for i in [1, 2] {
             let (start, end) = (at(i, 0), at(i, text.len()));
-            assert!(start.top > above, "frame at {} is not below what is above it at {above}", start.top);
-            assert!((start.x - if x > 0.0 { x } else { body.x }).abs() < 0.5, "frame with x {x} starts at {}", start.x);
+            assert!(start.top > above && start.top < above + 30.0, "a paragraph at {} is not right below {above}", start.top);
+            assert!((start.x - x).abs() < 0.5, "frame with x {x} starts at {}", start.x);
             above = end.top;
         }
-        assert!(at(3, 0).top > above, "the text after the frames is below them");
+        assert!(at(3, 0).top > at(0, 0).top, "the text after them is below the text before");
     }
 }
 
@@ -26309,7 +26432,7 @@ fn a_right_aligned_widthless_body_frame_fits_its_text() {
     use wordcraft_doc::props::TextFrame;
 
     crate::test_fonts();
-    let mut d = Document::from_text("Unframed\nImplicit\nExplicit\nFixed\nIn the flow");
+    let mut d = Document::from_text("Unframed\nImplicit\nExplicit\nFixed\nAt the top");
     d.last_section.page_w = 432.0;
     d.last_section.page_h = 600.0;
     (d.last_section.margin_left, d.last_section.margin_right) = (36.0, 36.0);
@@ -26338,11 +26461,10 @@ fn a_right_aligned_widthless_body_frame_fits_its_text() {
     let fixed = caret(3, 0);
     near(fixed.x, 340.0);
     near(fixed.top, 205.0);
-    let first = caret(0, 0);
-    let flowing = caret(4, 0);
-    near(first.x, 36.0);
-    near(flowing.x, first.x);
-    assert!(flowing.top > first.top && flowing.top < implicit.top, "the unpositioned frame stays in the body flow: {flowing:?}");
+    near(caret(0, 0).x, 36.0);
+    let unplaced = caret(4, 0);
+    near(unplaced.x, 0.0);
+    assert!(unplaced.top < 6.0, "a frame that says no place is at the page's corner: {unplaced:?}");
 }
 
 /// #11472: a numbered paragraph in a widthless frame gets the room its number takes, and no more:

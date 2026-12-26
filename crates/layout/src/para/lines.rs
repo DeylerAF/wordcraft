@@ -1,10 +1,10 @@
 use super::bidi::{even_row, reorder_line};
-use super::grid::{Exclusion, Grid};
+use super::grid::{Exclusion, Grid, around_line};
 use super::justify::{HYPHENATION_ZONE, hyphen_glyph, shrink_line_spaces, space_room};
 use super::model::{ClKind, Cluster, Line, LineEnd, ParaEnv};
 use super::paragraph::word_widths;
 use super::tabs::{next_tab, pl_text_at, ptab_stop, resolve_tab};
-use super::{Align, Arc, Level, LevelSuffix, LineSpacing, MathJc, ParaLayout, TabAlign, TabLeader, TabStop, VecDeque, WrapText};
+use super::{Align, Arc, Level, LevelSuffix, LineSpacing, MathJc, ParaLayout, Rect, TabAlign, TabLeader, TabStop, VecDeque, WrapText};
 
 /// Narrow cells and float spans must retain their usable width.
 const MIN_LINE_WIDTH: f32 = 1.0;
@@ -20,6 +20,8 @@ struct Breaker<'e> {
     /// object in it is laid out again below (see [`ParaEnv::space_before`]).
     space_before: f32,
     mark_style: u32,
+    /// The areas that its lines are laid out around, and those of the line being broken.
+    all_exclusions: &'e [Exclusion],
     exclusions: &'e [Exclusion],
     n: usize,
     width: f32,
@@ -58,6 +60,7 @@ struct Breaker<'e> {
     grid: Option<Grid>,
     bidi: bool,
     est_h: f32,
+    spaced_h: f32,
     table_h: f32,
     first_x0: Option<f32>,
     hcache: Vec<(u32, u32, f32)>,
@@ -227,17 +230,23 @@ impl<'e> Breaker<'e> {
         let rp = pl.rp.clone();
         let width = env.width.max(MIN_LINE_WIDTH);
         let settings = &env.doc.settings;
-        let est_h = pl
-            .styles
-            .get(mark_style as usize)
-            .map(|st| (st.ascent + st.descent) * if let LineSpacing::Multiple(m) = rp.line_spacing { m } else { 1.0 })
-            .unwrap_or(14.0)
-            .max(1.0);
+        let own_h = pl.styles.get(mark_style as usize).map(|st| st.ascent + st.descent);
+        let multiple = if let LineSpacing::Multiple(m) = rp.line_spacing { m } else { 1.0 };
+        let spaced_h = own_h.map_or(14.0, |h| h * multiple).max(1.0);
+        // How high a row is when an object is beside it or not (measured in Word): all of it when the paragraph says a height,
+        // but not the room that a multiple of the line adds below the letters. An object that begins there is below the row.
+        let est_h = match rp.line_spacing {
+            LineSpacing::Multiple(m) => own_h.map_or(14.0, |h| h * m.min(1.0)),
+            LineSpacing::AtLeast(h) => own_h.map_or(h, |own| own.max(h)),
+            LineSpacing::Exactly(h) => h,
+        };
+        let est_h = if est_h.is_finite() { est_h.max(1.0) } else { spaced_h };
         Breaker {
             aksara_gaps: mark_aksara_gaps(pl, text),
             level,
             mark_style,
-            exclusions,
+            all_exclusions: exclusions,
+            exclusions: around_line(exclusions, 0),
             n: pl.clusters.len(),
             width,
             base_right: (width - rp.indent_right).max(1.0),
@@ -265,8 +274,8 @@ impl<'e> Breaker<'e> {
             grid: Some(env.grid).filter(|g| g.line.is_some() && rp.snap_to_grid),
             bidi: rp.bidi || !pl.bidi_levels.is_empty(),
             est_h,
+            spaced_h,
             // Exact spacing fixes the table-contact boundary even when the mark has other metrics.
-            // Keep the existing estimate for shapes and for non-exact spacing.
             table_h: if let LineSpacing::Exactly(h) = rp.line_spacing { h } else { est_h },
             space_before: env.space_before,
             rp,
@@ -294,12 +303,29 @@ impl<'e> Breaker<'e> {
         if self.joined && self.top > 0.0 { self.rp.indent_left } else { self.first_left }
     }
 
-    /// The left edge of the row's first span: the indent, behind a drop cap on its lines.
+    /// How far the first line begins behind the edge of its room: a first-line indent to the right is added to the edge of what
+    /// stands there, an object or a drop cap, as it is to the left indent (Word). None on a line shared with the paragraph before.
+    fn first_line_in(&self) -> f32 {
+        if self.first && !self.joined && !self.tight_indent { self.rp.indent_first.max(0.0) } else { 0.0 }
+    }
+
+    /// Whether the next line is beside the drop cap: one that begins above the end of its letters' line where the file says how
+    /// high that is (Word goes by it, not by the number of lines), else one of the first `count`.
+    fn beside_letters(&self, pl: &ParaLayout, count: u8) -> bool {
+        match (pl.letters_height(), self.lines.first()) {
+            (Some(h), Some(first)) => self.top - first.top + pl.letters_slack(first.height) < h,
+            (Some(_), None) => true,
+            (None, _) => self.lines.len() < usize::from(count),
+        }
+    }
+
+    /// The left edge of the row's first span: the indent, behind a drop cap on its lines. The first line begins
+    /// [`Self::first_line_in`] behind it.
     fn row_left(&self, pl: &ParaLayout) -> f32 {
-        let lo = if self.first { self.first_indent() } else { self.rp.indent_left };
         match pl.drop_cap {
-            Some((_, dl, dw)) if dw > 0.0 && self.lines.len() < dl as usize => self.first_left.max(self.rp.indent_left) + dw,
-            _ => lo,
+            Some((_, dl, dw)) if dw > 0.0 && self.beside_letters(pl, dl) => (self.first_left + dw).max(self.rp.indent_left),
+            _ if self.first => self.first_indent() - self.first_line_in(),
+            _ => self.rp.indent_left,
         }
     }
 
@@ -311,7 +337,9 @@ impl<'e> Breaker<'e> {
         if let Some((left, right)) = self.row_rest.pop_front() {
             return (left, right, narrowed);
         }
+        self.exclusions = around_line(self.all_exclusions, self.lines.len());
         let (mut guard, mut slots) = (0, 0);
+        let first_in = self.first_line_in();
         loop {
             let lo = self.row_left(pl);
             // A Top-and-Bottom object ending in the paragraph's space before (or reaching into
@@ -341,7 +369,7 @@ impl<'e> Breaker<'e> {
             let row = (self.top, self.est_h, self.table_h);
             // The column provides the wrap-gap minimum. A drop cap or the preceding text
             // on a joined line takes real room, unlike a paragraph's left indent.
-            let indent = if self.first { self.first_indent() } else { self.rp.indent_left };
+            let indent = if self.first { self.first_indent() - first_in } else { self.rp.indent_left };
             let column_left = if lo != indent || (self.joined && self.first && self.top == 0.0) { lo } else { 0.0 };
             match row_spans(self.exclusions, row, (lo, self.base_right), (column_left, self.width), self.tight_indent, self.layout_2013)
                 .map(|mut spans| (spans.pop_front(), spans))
@@ -352,6 +380,7 @@ impl<'e> Breaker<'e> {
                     let narrowed = !rest.is_empty() || moved || b < self.base_right;
                     self.row_rest = rest;
                     self.row_first = self.lines.len();
+                    let a = (a + first_in).min(b - MIN_LINE_WIDTH).max(a);
                     return (a, b.max(a + MIN_LINE_WIDTH), narrowed);
                 }
                 Err(below) if below > self.top && guard < 50 => {
@@ -369,6 +398,7 @@ impl<'e> Breaker<'e> {
                 }
                 Ok((None, _)) | Err(_) => {
                     self.row_first = self.lines.len();
+                    let lo = lo + first_in;
                     return (lo, self.base_right.max(lo + MIN_LINE_WIDTH), narrowed);
                 }
             }
@@ -473,7 +503,7 @@ impl<'e> Breaker<'e> {
                 .reduce(f32::min);
             match below {
                 Some(b) => self.tight_slot(sc.row_lo, b, 0).map_or(b, |t| t.0),
-                None => self.top + self.est_h,
+                None => self.top + self.spaced_h,
             }
         };
     }
@@ -489,8 +519,8 @@ impl<'e> Breaker<'e> {
             (LineSpacing::Exactly(v), _) => v,
             (LineSpacing::AtLeast(v), Some(g)) => g.snap_height(self.est_h).max(v),
             (LineSpacing::AtLeast(v), None) => self.est_h.max(v),
-            (LineSpacing::Multiple(m), Some(g)) => g.snap_height(self.est_h / m.max(f32::EPSILON)) * m,
-            (LineSpacing::Multiple(..), None) => self.est_h,
+            (LineSpacing::Multiple(m), Some(g)) => g.snap_height(self.spaced_h / m.max(f32::EPSILON)) * m,
+            (LineSpacing::Multiple(..), None) => self.spaced_h,
         }
     }
 
@@ -761,10 +791,13 @@ impl<'e> Breaker<'e> {
         } else if let Some(m) = spacing.filter(|_| pictures_alone) {
             self.top + (text_natural * m.min(1.0) - text_pictures).max(0.0) + obj_asc
         } else {
-            self.top + baseline_offset(rp.line_spacing, asc, height, below).max(obj_asc.min(height - below))
+            // (A picture has no say in where the baseline of an exact line is: what of it is higher than the line isn't drawn.)
+            let pictures = if matches!(rp.line_spacing, LineSpacing::Exactly(_)) { f32::MIN } else { obj_asc.min(height - below) };
+            self.top + baseline_offset(rp.line_spacing, asc, height, below).max(pictures)
         };
         // A picture alone on its line ends at its own bottom, text at its descent.
-        let leading = (self.top + height - baseline - below).max(0.0);
+        // (An exact line has none to give: all of its height is its own.)
+        let leading = if matches!(rp.line_spacing, LineSpacing::Exactly(_)) { 0.0 } else { (self.top + height - baseline - below).max(0.0) };
         Measure { height, baseline, text_asc, text_desc, leading }
     }
 
@@ -857,14 +890,15 @@ impl<'e> Breaker<'e> {
         };
         let (width, x0) = (self.width, rp.indent_left);
         let (x0, left, right) = if self.rtl_para { (width - x0, width - self.base_right, width - x0) } else { (x0, x0, self.base_right) };
-        let base = if grid.is_some() { h - desc } else { baseline_offset(rp.line_spacing, asc, h, desc) };
+        let exact = matches!(rp.line_spacing, LineSpacing::Exactly(_));
+        let base = if grid.is_some() && !exact { h - desc } else { baseline_offset(rp.line_spacing, asc, h, desc) };
         self.lines.push(Line {
             top: self.top,
             height: h,
             baseline: self.top + base,
             text_asc: asc,
             text_desc: desc,
-            leading: (h - base - desc).max(0.0),
+            leading: if exact { 0.0 } else { (h - base - desc).max(0.0) },
             c0: self.n,
             c1: self.n,
             xs: vec![if self.rtl_para { x0 - shift } else { x0 + shift }],
@@ -882,27 +916,42 @@ impl<'e> Breaker<'e> {
         self.top += h;
     }
 
-    /// Hang the drop cap from the first line's caps down to line N's baseline, left of the text.
+    /// Hang the drop cap from the first line's caps down to line N's baseline, left of the text. Letters of a file stand where
+    /// they do in a line of the height it gives them.
     fn hang_drop_cap(&mut self, pl: &mut ParaLayout) {
         let rp = &self.rp;
         let lines = &self.lines;
-        let Some((nc, dl, dw)) = pl.drop_cap else { return };
-        let (Some(l0), Some(ln)) = (lines.first(), lines.get((dl as usize).min(lines.len()).saturating_sub(1))) else { return };
-        let short = lines.len() < dl as usize;
-        let dy = if short { (dl as f32 - 1.0) * l0.height } else { ln.baseline - l0.baseline };
-        let lead = self.first_x0.unwrap_or(0.0) - self.first_left.max(rp.indent_left);
-        // In margin, the letter's right edge stays the distance left of the text column (or of a
-        // hanging first line), whatever the alignment or first-line indent: always in the margin.
-        let edge = self.first_left.min(rp.indent_left);
-        let in_margin = (self.first_x0.unwrap_or(0.0) - edge).max(0.0) + pl.drop_cap_w + rp.drop_cap_distance;
-        let dx = if rp.drop_cap_margin { in_margin } else { dw.min(lead) };
+        let Some((nc, dl, _)) = pl.drop_cap else { return };
+        let Some((l0, end)) = lines.first().zip(lines.last()) else { return };
+        let (reach, short) = match pl.letters_height() {
+            Some(h) => (h, end.top + end.height - l0.top + pl.letters_slack(l0.height) < h),
+            None => (l0.height * f32::from(dl), lines.len() < usize::from(dl)),
+        };
+        let beside = lines.iter().take_while(|l| l.top - l0.top + pl.letters_slack(l0.height) < reach).count();
+        let last = if pl.letters_height().is_some() { beside } else { usize::from(dl) };
+        let feet = match lines.get(last.saturating_sub(1)) {
+            Some(ln) if !short => ln.baseline,
+            _ => l0.baseline + (f32::from(dl) - 1.0) * l0.height,
+        };
+        let dy = pl.letters_feet().map_or(feet, |feet| l0.top + feet) - l0.baseline;
+        // In margin, the letter's right edge stays the distance left of the page's text edge, whatever the alignment,
+        // the left indent or the first-line indent: Word puts it there (the letter moves by where its first line starts).
+        let in_margin = self.first_x0.unwrap_or(0.0) + pl.drop_cap_w + rp.drop_cap_distance;
+        // In the text it stands where the first line begins without it, whatever the alignment of the line beside it (Word).
+        let dx = if rp.drop_cap_margin { in_margin } else { self.first_x0.unwrap_or(0.0) - self.first_left };
         // Toward the start edge: left, or right (and from the letter's right edge) when mirrored.
         let dx = if self.rtl_para { pl.drop_cap_w - dx } else { dx };
         // Letters that run the other way than the paragraph are not at the edge that its line starts from.
         let edges = l0.vis.iter().map(|v| if self.rtl_para { v.x + v.w } else { v.x });
         let start = edges.reduce(if self.rtl_para { f32::max } else { f32::min });
+        // Word doesn't draw what of the letters is above their frame or beside it, such as an accent above the first line. It does
+        // draw what is below it.
+        pl.drop_cap_cut = pl.lines_are_known().then(|| {
+            let left = start.or(l0.cl_left(0)).unwrap_or(0.0) - dx;
+            Rect::new(left - rp.drop_cap_distance, l0.top, pl.drop_cap_w + 2.0 * rp.drop_cap_distance, FAR)
+        });
         if short {
-            self.top = self.top.max(l0.top + l0.height * dl as f32);
+            self.top = self.top.max(l0.top + reach);
         }
         for (k, c) in pl.clusters.get(..nc).unwrap_or(&[]).to_vec().into_iter().enumerate() {
             let aside = start.zip(l0.cl_left(k)).map_or(0.0, |(start, at)| start - at);
@@ -928,6 +977,9 @@ impl<'e> Breaker<'e> {
         }
     }
 }
+
+/// Further than anything on a page is, where nothing is cut off.
+pub(crate) const FAR: f32 = 4000.0;
 
 /// A line's ascent and descent over the baseline, and the tallest picture on it.
 struct Extents {
@@ -1495,17 +1547,20 @@ fn tight_row_start(exclusions: &[Exclusion], (top, h, table_h): (f32, f32, f32),
 /// How far below a line's top its baseline sits. Multiple spacing at or above single keeps the
 /// text at the top of the line and puts the extra leading below the baseline; below single it
 /// shrinks the whole box, ascent included (Word's output for docxide-pdf's fixtures: 1.15-spaced
-/// Times New Roman 12pt sits one ascent below the line top, not 1.8pt lower). Exact and at-least
-/// spacing keep the descent below the baseline and the rest above it; letters taller than an exact
-/// line stand out of it above and below, each in its proportion (a drop cap Word made stands on
-/// its last line that way).
+/// Times New Roman 12pt sits one ascent below the line top, not 1.8pt lower). At-least spacing
+/// keeps the descent below the baseline and the rest above it. An exact line has its baseline at
+/// [`EXACT_ASCENT`] of its height, whatever its letters, their font and how far they are raised.
 pub(super) fn baseline_offset(spacing: LineSpacing, asc: f32, height: f32, desc: f32) -> f32 {
     match spacing {
         LineSpacing::Multiple(m) => asc * m.min(1.0),
-        LineSpacing::Exactly(_) if asc + desc > height && height > 0.0 => height * asc / (asc + desc),
-        LineSpacing::AtLeast(_) | LineSpacing::Exactly(_) => height - desc,
+        LineSpacing::Exactly(_) => height * EXACT_ASCENT,
+        LineSpacing::AtLeast(_) => height - desc,
     }
 }
+
+/// How much of the height of an exact line is above its baseline (measured in Word: letters of 11 and 60 pt in lines from
+/// 12 to 120 pt high).
+pub(super) const EXACT_ASCENT: f32 = 0.8;
 
 /// The spans of a row at `top` (about `h` tall) between `lo` and `hi` that text can use around
 /// the exclusions, left to right (Square wrapping uses both sides of an object); the gap between
@@ -1641,6 +1696,7 @@ mod tests {
             table,
             tight,
             joint: false,
+            from_line: 0,
         }
     }
 

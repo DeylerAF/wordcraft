@@ -1,9 +1,10 @@
 use std::borrow::Cow;
 
 use super::ctx::Ctx;
-use super::page::{PageBuilder, PageFrame, margin_y};
+use super::frames;
+use super::headers::{footer_areas, header_areas};
+use super::page::{PageBuilder, PageFrame, margin_y, page_frame};
 use super::placed::Placed;
-use super::table_flow::footer_table_wraps;
 use super::{
     Anchor, Arc, CharProps, Document, Float, FloatAlign, HashMap, HideDeleted, InlineObject, Level, LineEnd, ParaLayout, Paragraph, Path, Point,
     Rect, Spin, StoryRef, Wrap, WrapText, contour, display, para, textbox,
@@ -256,13 +257,17 @@ pub(crate) fn early_covered(found: &EarlyFloats, early: &EarlyFloats) -> bool {
 /// a float whose wrap area pushes its own anchor onto the next page has no settled place (back
 /// on the first page, its anchor fits there again), so the first page keeps the room it was
 /// given and the float goes on the next, rather than the passes swapping between the two. A
-/// float found somewhere else on the same page keeps text clear of both places (one plain
-/// rectangle around them), so the areas only grow.
-pub(crate) fn merge_early(early: &mut EarlyFloats, found: EarlyFloats) {
+/// float found somewhere else on the same page went down with its paragraph, the text above it
+/// having to go around the place it had: the first time (`first`) the page keeps room for it
+/// where it is now instead. As that pushes the text down as far, it mostly stays there. One that
+/// still moves keeps text clear of both places (one plain rectangle around them), so the areas
+/// only grow.
+pub(crate) fn merge_early(early: &mut EarlyFloats, found: EarlyFloats, first: bool) {
     for (page, v) in found {
         let have = early.entry(page).or_default();
         for (b, k, area) in v {
             match have.iter_mut().find(|(eb, ek, _)| (*eb, *ek) == (b, k)) {
+                Some((_, _, seed)) if first && !covers(seed, &area) => *seed = area,
                 Some((_, _, seed)) if !covers(seed, &area) => {
                     let beside = seed.3 == area.3 && !seed.1 && !area.1;
                     *seed = (seed.0.union(&area.0), !beside, None, area.3, area.4);
@@ -327,6 +332,7 @@ pub(crate) fn rel_exclusions(excl: &[WrapArea], x0: f32, y0: f32, space_before: 
             table: *kind == AreaKind::Table,
             tight: *kind == AreaKind::Tight,
             joint: *kind == AreaKind::Joint,
+            from_line: 0,
         })
         // Top-and-Bottom areas ending within the paragraph's applied space before can still take
         // room, with that space laid out again below them (#7143). Any ending at or above it
@@ -577,6 +583,77 @@ impl AnchoredFloat {
     pub(crate) fn new(rect: Rect) -> Self {
         Self { rect, pushed_origin: None }
     }
+
+    pub(crate) fn rect(&self) -> Rect {
+        self.rect
+    }
+}
+
+/// Make `area` one of the wrap areas of the page being laid out, as that of the float `at` (block, key): in the place of the area
+/// that the page started with for it ([`EarlyFloats`]), if it did. Which one it is.
+pub(crate) fn join_area(pb: &mut PageBuilder, at: (usize, usize), area: WrapArea) -> usize {
+    let page = pb.pages.len().saturating_sub(1);
+    let seeded = pb.early.get(&page).and_then(|v| v.iter().position(|(b, k, _)| (*b, *k) == at)).filter(|k| *k < pb.seeded);
+    if let Some(k) = seeded {
+        if let Some(slot) = pb.excl.get_mut(k) {
+            *slot = area;
+        }
+        return k;
+    }
+    pb.excl.push(area);
+    pb.excl.len() - 1
+}
+
+/// Where the floats of a body paragraph are placed: its block, its top, the page it is on (by index), and whether text was placed
+/// before it there.
+#[derive(Clone, Copy)]
+struct Anchoring {
+    block: usize,
+    top: f32,
+    page: usize,
+    text_before: bool,
+}
+
+impl Anchoring {
+    /// Place the float `key` of the paragraph at `r`, with the wrap area that `wrap` gives for it there. Returns where it is, and
+    /// which of the page's wrap areas is its own, with the bottom of that. With `columns` the text of the columns before this one
+    /// goes around it too (a text frame).
+    fn place(
+        self,
+        ctx: &mut Ctx,
+        pb: &mut PageBuilder,
+        (key, columns): (usize, bool),
+        mut r: Rect,
+        wrap: impl Fn(Rect) -> Option<WrapArea>,
+    ) -> (Rect, Option<(usize, f32)>) {
+        let at = (self.block, key);
+        let mut area = wrap(r);
+        if pb.settle && self.text_before {
+            let seed = pb.early.get(&self.page).and_then(|v| v.iter().find(|(b, k, _)| (*b, *k) == at)).map(|(_, _, a)| a);
+            (r, area) = settle_early(r, area, seed, self.top, wrap);
+        }
+        // Above the paragraph, beside text laid out before it: the page is laid out again
+        // with it known from the start (#2048).
+        let before = |a: &&WrapArea| a.0.y < self.top - 0.5 || (columns && frames::in_columns_before(pb, a));
+        let above = area.as_ref().filter(|a| self.text_before && before(a)).map(|a| (self.page, a.clone()));
+        ctx.floats_above.insert(at, above);
+        let slot = area.map(|area| {
+            let bottom = area.0.bottom();
+            (join_area(pb, at, area), bottom)
+        });
+        (r, slot)
+    }
+}
+
+/// Place the text frames that are placed with body block `block`, whose top is at `top`: where they are, by their keys.
+pub(crate) fn place_waiting(ctx: &mut Ctx, pb: &mut PageBuilder, block: usize, top: f32) -> HashMap<usize, AnchoredFloat> {
+    let at = Anchoring { block, top, page: pb.pages.len().saturating_sub(1), text_before: top > pb.top + 0.5 || pb.col > 0 };
+    let mut rects = HashMap::new();
+    for beside in frames::waiting_at(ctx, pb, block, top) {
+        let (r, _) = at.place(ctx, pb, (beside.key, true), beside.rect, |r| beside.area(r));
+        rects.insert(beside.key, AnchoredFloat::new(r));
+    }
+    rects
 }
 
 /// [`anchor_floats`], leaving out the floats in `late` (in order).
@@ -595,12 +672,12 @@ fn anchor_floats_but(
     if !pb.web && place {
         // (A mark from a page before may be short of the areas this page started with.)
         pb.excl.truncate(excl_mark.max(pb.seeded));
-        let page = pb.pages.len().saturating_sub(1);
-        let early = pb.early.get(&page);
         // The paragraph's top, and whether text was placed before it on the page.
         let top = y0 - before;
-        let text_before = top > pb.top + 0.5 || pb.col > 0;
-        let frame = PageFrame { sect: pb.sect, margin_area: None, origin: (0.0, 0.0), number: pb.number, mirror: ctx.mirror };
+        let at = Anchoring { block, top, page: pb.pages.len().saturating_sub(1), text_before: top > pb.top + 0.5 || pb.col > 0 };
+        let frame = page_frame(pb, ctx.mirror);
+        // The text frames that are beside it come first, as in the text.
+        rects.extend(place_waiting(ctx, pb, block, top));
         // An object left out of the layout (hidden, or deleted in the final text) is not placed, so
         // it takes no room either.
         let left_out = left_out_objects(ctx.doc, p, None, ctx.opts.show_hidden, ctx.hide_deleted);
@@ -615,39 +692,12 @@ fn anchor_floats_but(
             }
             let (w, h) = drawn_size(ctx, Some(&frame), o, w, h, float);
             // Positions relative to the paragraph start above its space before (Word for Windows).
-            let mut r = float_rect(Some(frame), (col_x, width), y0 - before, w, h, float);
+            let r = float_rect(Some(frame), (col_x, width), y0 - before, w, h, float);
             let outline = ctx.wrap_outline(o, (r.w, r.h));
             let outline = outline.as_deref().map(Vec::as_slice);
             let wrap = drawing_wrap(ctx.doc, float);
-            let mut area = wrap_area(r, &wrap, outline);
-            if pb.settle && text_before {
-                let seed = early.and_then(|v| v.iter().find(|(b, k, _)| (*b, *k) == (block, oi))).map(|(_, _, a)| a);
-                (r, area) = settle_early(r, area, seed, top, |r| wrap_area(r, &wrap, outline));
-            }
+            let (r, slot) = at.place(ctx, pb, (oi, false), r, |r| wrap_area(r, &wrap, outline));
             rects.insert(oi, AnchoredFloat::new(r));
-            // Above the paragraph, beside text laid out before it: the page is laid out again
-            // with it known from the start (#2048).
-            let above = area.as_ref().filter(|a| text_before && a.0.y < top - 0.5).map(|a| (page, a.clone()));
-            ctx.floats_above.insert((block, oi), above);
-            let slot = if let Some(area) = area {
-                let b = area.0.bottom();
-                let k = match early.and_then(|v| v.iter().position(|(b, k, _)| (*b, *k) == (block, oi))).filter(|k| *k < pb.seeded) {
-                    Some(k) => {
-                        if let Some(slot) = pb.excl.get_mut(k) {
-                            *slot = area;
-                        }
-                        k
-                    }
-                    None => {
-                        let k = pb.excl.len();
-                        pb.excl.push(area);
-                        k
-                    }
-                };
-                Some((k, b))
-            } else {
-                None
-            };
             areas.insert(oi, slot);
         }
     }
@@ -689,10 +739,19 @@ fn anchor_floats_but(
     (rects, pl, rel)
 }
 
+/// What the text of the body keeps clear of on the current page: the tables of its footer, the objects of its header and its footer
+/// ([`part_objects`]), and those of the body.
 pub(crate) fn body_wraps(ctx: &mut Ctx, pb: &PageBuilder) -> Vec<WrapArea> {
-    let mut areas = footer_table_wraps(ctx, pb);
+    let mut areas = footer_areas(ctx, pb).tables.clone();
+    areas.extend(part_objects(ctx, pb));
     areas.extend_from_slice(&pb.excl);
     areas
+}
+
+/// The areas of the frames, pictures, shapes and text boxes of the header and the footer that reach into the body of the current
+/// page.
+pub(crate) fn part_objects(ctx: &mut Ctx, pb: &PageBuilder) -> Vec<WrapArea> {
+    [header_areas(ctx, pb), footer_areas(ctx, pb)].iter().flat_map(|part| part.objects.iter().cloned()).collect()
 }
 
 /// Where a paragraph's floating objects are positioned from, when they aren't placed already:
@@ -1035,19 +1094,22 @@ pub(crate) fn place_objects(ctx: &mut Ctx, req: &ObjectPlacement) -> (Layer, Lay
     (Layer::of(under), Layer::of(over))
 }
 
-/// The wrap areas for a paragraph laid out against `rel` (relative to its top) whose lines from the
-/// one at `t` (relative to its top) on go into the column starting at `x0`, that line at `y` on
-/// the page, which has the wrap areas `excl` (#1374). The areas the lines before were broken
-/// around end at `t`; the column's start there (one reaching above `t` with an outline keeps its
-/// whole outline, so it may change a line before, and the paragraph is then not broken again).
-/// Areas well clear of the column (outside `-width..2 * width`, room for negative indents) can't
-/// touch its lines and are left out.
-pub(crate) fn continued_exclusions(rel: &[para::Exclusion], excl: &[WrapArea], x0: f32, y: f32, t: f32, width: f32) -> Vec<para::Exclusion> {
-    let before = rel.iter().filter(|e| e.top < t).map(|e| para::Exclusion { bottom: e.bottom.min(t), ..e.clone() });
+/// The wrap areas for a paragraph laid out against `rel` (relative to its top) whose lines from line `l0` on, at `t` (relative to
+/// its top), go into the column starting at `x0`, that line at `y` on the page, which has the wrap areas `excl` (#1374). The areas
+/// the lines before were broken around end at `t`; the column's are for the lines there. Areas well clear of the column (outside
+/// `-width..2 * width`, room for negative indents) can't touch its lines and are left out.
+pub(crate) fn continued_exclusions(
+    rel: &[para::Exclusion],
+    excl: &[WrapArea],
+    (x0, y): (f32, f32),
+    (l0, t): (usize, f32),
+    width: f32,
+) -> Vec<para::Exclusion> {
+    let before = rel.iter().filter(|e| e.top < t && e.from_line < l0).map(|e| para::Exclusion { bottom: e.bottom.min(t), ..e.clone() });
     let here = rel_exclusions(excl, x0, y - t, 0.0)
         .into_iter()
         .filter(|e| e.bottom > t && e.right > -width && e.left < 2.0 * width)
-        .map(|e| if e.top < t && e.contour.is_none() { para::Exclusion { top: t, ..e } } else { e });
+        .map(|e| para::Exclusion { top: if e.contour.is_none() { e.top.max(t) } else { e.top }, from_line: l0, ..e });
     before.chain(here).collect()
 }
 

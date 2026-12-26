@@ -91,30 +91,42 @@ fn a_joined_paragraphs_drawings_are_relative_to_the_shared_line() {
 }
 
 #[test]
-fn a_margin_anchored_frame_in_a_cell_joins_after_a_hidden_mark() {
-    let mut d = Document::from_text("Alpha\nOmega");
-    d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().mark.hidden = Some(true);
-    d.para_mut(StoryRef::Body, &Path::top(1)).unwrap().props.frame =
-        Some(TextFrame { h_anchor: "page".into(), v_anchor: "margin".into(), ..Default::default() });
-    in_cell(&mut d);
+fn a_frame_in_a_cell_stands_below_a_hidden_mark_whatever_it_is_anchored_to() {
+    // (Measured in Word: the five kinds of anchors look alike, the framed text on the line below, with no space between.)
+    for (h, v) in [("margin", "text"), ("page", "margin"), ("page", "page"), ("margin", ""), ("text", "text")] {
+        let mut d = Document::from_text("Alpha\nOmega");
+        d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().mark.hidden = Some(true);
+        d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.space_after = Some(12.0);
+        d.para_mut(StoryRef::Body, &Path::top(1)).unwrap().props.frame =
+            Some(TextFrame { h_anchor: h.into(), v_anchor: v.into(), ..Default::default() });
+        in_cell(&mut d);
 
-    let l = lay(&d);
-    let alpha = top_of(&l, &Path(vec![0, 0, 0, 0]));
-    let omega = top_of(&l, &Path(vec![0, 0, 0, 1]));
-    assert!((omega - alpha).abs() < 1.0, "framed paragraph should share hidden-mark line: {alpha} vs {omega}");
+        let l = lay(&d);
+        let alpha = top_of(&l, &Path(vec![0, 0, 0, 0]));
+        let omega = top_of(&l, &Path(vec![0, 0, 0, 1]));
+        let height = hit::page_lines(&l.pages[0], StoryRef::Body)
+            .iter()
+            .find(|h| h.path == &Path(vec![0, 0, 0, 0]))
+            .map(|h| h.para.lines[h.li].height)
+            .unwrap();
+        assert!((omega - alpha - height).abs() < 0.1, "{h} {v}: {alpha} and {omega}, a line of {height}");
+    }
 }
 
 #[test]
 fn a_text_frame_after_a_hidden_mark_is_not_joined() {
-    // A framed paragraph is placed apart, so it shares no line with the one before: its number is
-    // drawn (it is counted either way). The frame is its own, or given by the table's style.
+    // A framed paragraph shares no line with the one before, also in a cell, where it is in line with the text (measured in
+    // Word): its number is drawn (it is counted either way), and the space after the one before is gone. The frame is its own, or
+    // given by the table's style.
     let frame =
         TextFrame { x_align: Some("right".into()), h_anchor: "text".into(), v_anchor: "text".into(), wrap: "around".into(), ..Default::default() };
     for from_style in [false, true] {
         let mut d = Document::from_text("Alpha\n7");
         let id = Arc::make_mut(&mut d.numbering).add_list(wordcraft_doc::ListKind::Numbered);
         d.format_paragraphs(&Pos::body(0, 0), &Pos::body(1, 1), &|p| p.numbering = Some(NumRef { num: id, level: 0 })).unwrap();
-        d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().mark.hidden = Some(true);
+        let before = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+        before.mark.hidden = Some(true);
+        before.props.space_after = Some(30.0);
         // From the table's style, the frame is given to "Alpha" too: zero dimensions cancel it there.
         let (at, own) = if from_style { (0, TextFrame { w: Some(0.0), h: Some(0.0), ..frame.clone() }) } else { (1, frame.clone()) };
         d.para_mut(StoryRef::Body, &Path::top(at)).unwrap().props.frame = Some(own);
@@ -131,6 +143,8 @@ fn a_text_frame_after_a_hidden_mark_is_not_joined() {
             _ => None,
         });
         assert_eq!(label, Some(true), "the framed paragraph keeps its number (frame from the table style: {from_style})");
+        let [before, framed] = [0, 1].map(|i| l.caret(&Pos { story: StoryRef::Body, path: Path(vec![0, 0, 0, i]), off: 0 }).unwrap());
+        assert!((framed.top - before.top - before.height).abs() < 3.0, "a line below the one before: {before:?}, {framed:?}");
     }
 }
 

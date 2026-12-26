@@ -179,6 +179,17 @@ pub struct Exclusion {
     /// A paragraph continuing after a hidden paragraph mark (`Joint::fit`): keeps the 20pt minimum
     /// span rather than the 18pt floating-object minimum (#9160).
     pub joint: bool,
+    /// The first of the paragraph's lines that it can be beside. Those before it are in an earlier column or on an earlier page,
+    /// where this area is not, however close to it they are in the paragraph.
+    pub from_line: usize,
+}
+
+/// The areas of `all` that line `line` of a paragraph is laid out around: those of the column that it is in, which are in `all` in
+/// the order of the paragraph's columns.
+pub(super) fn around_line(all: &[Exclusion], line: usize) -> &[Exclusion] {
+    let end = all.partition_point(|e| e.from_line <= line);
+    let from = end.checked_sub(1).and_then(|last| all.get(last)).map_or(0, |e| e.from_line);
+    all.get(all.partition_point(|e| e.from_line < from)..end).unwrap_or_default()
 }
 
 impl Exclusion {
