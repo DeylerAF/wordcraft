@@ -153,7 +153,7 @@ impl<'a> Source<'a> {
 
     /// The file with the lines `now` and `after` at the end, with `\n` where a line ends inside one of them. A
     /// line of the file that says the same stays as it is, one that was changed keeps its end, and a new one
-    /// ends as the one before it.
+    /// ends as the one before it and has its breaks as that one.
     pub fn with_lines(&self, now: &[Cow<str>], after: &str) -> Vec<u8> {
         let lines: Vec<_> = lines_of(&self.text).collect();
         let was: Vec<_> = lines.iter().map(|(line, _)| said(line)).collect();
@@ -172,17 +172,18 @@ impl<'a> Source<'a> {
             }
         };
         let mut end = self.end;
+        // The breaks inside a line that had them as vertical tabs stay so.
+        let mut tabbed = false;
         for (at, (line, place)) in now.iter().zip(places(&was, now)).enumerate() {
             if at > 0 {
                 put(end, None);
             }
             let own = place.line().and_then(|line| lines.get(line));
             end = own.map(|(_, end)| *end).filter(|end| !end.is_empty()).unwrap_or(end);
+            tabbed = own.map_or(tabbed, |(own, _)| own.contains('\u{000B}'));
             match (place, own) {
                 (Place::Same(at), Some((line, _))) => put(line, raw.get(at).copied()),
-                // The breaks inside a line that had them as vertical tabs stay so.
-                (_, Some((own, _))) if own.contains('\u{000B}') => put(&line.replace('\n', "\u{000B}"), None),
-                _ => put(&line.replace('\n', end), None),
+                _ => put(&line.replace('\n', if tabbed { "\u{000B}" } else { end }), None),
             }
         }
         put(&after.replace('\n', end), None);

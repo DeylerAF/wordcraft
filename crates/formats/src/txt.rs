@@ -466,6 +466,10 @@ mod tests {
         assert_eq!(after(b"A\x0BB\nC\n", |lines| lines[1] = "D".into()), b"A\x0BB\nD\n");
         // Where the file has them as vertical tabs, they stay so.
         assert_eq!(after(b"A\x0BB\nC\n", |lines| lines[0] = "A\nBb\nE".into()), b"A\x0BBb\x0BE\nC\n");
+        // Also in what is behind a line that was parted; a new line has them as the one before it.
+        let parted = |lines: &mut Vec<String>| drop(lines.splice(..1, ["One".into(), "\ntwo\nthree".into()]));
+        assert_eq!(after(b"One\x0Btwo\x0Bthree\nfour\x0Bfive\n", parted), b"One\n\x0Btwo\x0Bthree\nfour\x0Bfive\n");
+        assert_eq!(after(b"A\x0BB\nC\n", |lines| lines.insert(2, "D\nE".into())), b"A\x0BB\nC\nD\nE\n");
     }
 
     /// Whatever the file: one changed line changes nothing else.
