@@ -134,12 +134,13 @@ fn deleting_an_empty_section_paragraph_keeps_format_and_linked_headers() {
     assert_eq!(d.last_section.margin_left, 96.0);
 }
 
-/// Deleting actual text continues to use the first paragraph merge rule.
+/// What is left of the first paragraph makes the joined one look as it does. When nothing is left of it the last one keeps
+/// its look: Word gives a heading that is deleted with its mark, or with some of the text after it, no part in what stays.
 #[test]
 fn joining_nonempty_paragraphs_keeps_the_existing_first_paragraph_rule() {
-    for off in [0, 7] {
+    for (off, stays) in [(0, 1), (3, 0), (7, 0)] {
         let mut d = fixture("Heading", None);
-        let expected = d.para_at(&Pos::body(0, 0)).unwrap().props.clone();
+        let expected = d.para_at(&Pos::body(stays, 0)).unwrap().props.clone();
         d.delete_range(&Pos::body(0, off), &Pos::body(1, 0)).unwrap();
         assert_eq!(d.para_at(&Pos::body(0, 0)).unwrap().props, expected);
     }

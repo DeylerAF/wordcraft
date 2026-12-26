@@ -310,7 +310,13 @@ fn range_toc_to_field(s: &mut Session) -> Result<(), CmdError> {
     let Some(after_end) = r.end.off.checked_add(OBJ.len_utf8()) else { return Ok(()) };
     let end = Pos { off: after_end, ..r.end.clone() };
     let props = s.doc.para_at(&r.start).map(|p| p.props_of_char(r.start.off).clone()).unwrap_or_default();
+    // An entry of the old result keeps its look, which says below that it is one.
+    let entry = s.doc.para_at(&r.start).map(|p| p.props.clone());
     let mut at = s.doc.delete_range(&r.start, &end)?;
+    if let (Some(entry), Ok(p)) = (entry, s.doc.para_mut(at.story, &at.path)) {
+        p.props = entry;
+        p.touch();
+    }
     // A range that filled its own paragraphs right under a TOC heading (as Word and other writers
     // lay it out) leaves an empty paragraph behind, which would show as a blank line above the
     // entries. The field goes at the end of the heading instead, as `insert_toc` places it.

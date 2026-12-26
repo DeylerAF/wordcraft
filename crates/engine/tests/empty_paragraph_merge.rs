@@ -78,3 +78,28 @@ fn deleted_empty_heading_does_not_promote_body_text_into_toc_or_docx() {
     assert_eq!(text.matches("Body paragraph.").count(), 1, "body text is not a TOC entry: {text}");
     assert_eq!(text.matches("Real heading").count(), 2, "the genuine heading stays in the TOC: {text}");
 }
+
+/// What Word does with a selection of a whole heading, also with a part of the text after it: that text keeps its look when
+/// the heading is deleted, and what is typed over the heading is a paragraph of its own, which looks as the heading did.
+#[test]
+fn a_whole_heading_goes_with_its_look_and_what_is_typed_over_it_stays_apart() {
+    let after = |to: Pos, back: bool, id: &str, params: Value| {
+        let mut s = Session::new(Document::from_text("Real heading\nBody paragraph.\nLast"));
+        run(&mut s, "para.style", json!({"style": "Heading1"}));
+        let from = Pos::body(0, 0);
+        s.sel = if back { Selection { anchor: to, focus: from } } else { Selection { anchor: from, focus: to } };
+        run(&mut s, id, params);
+        s.doc.body.iter().filter_map(|block| block.as_para()).map(|p| (p.text.clone(), p.props.style.clone())).collect::<Vec<_>>()
+    };
+    let heading = || Some("Heading1".to_string());
+    for back in [false, true] {
+        let gone = [("Body paragraph.".into(), None), ("Last".into(), None)];
+        for id in ["text.delete", "text.backspace"] {
+            assert_eq!(after(Pos::body(1, 0), back, id, json!({})), gone);
+        }
+        assert_eq!(after(Pos::body(1, 5), back, "text.delete", json!({})), [("paragraph.".into(), None), ("Last".into(), None)]);
+        let typed = |to: Pos| after(to, back, "text.insert", json!({"text": "x"}));
+        assert_eq!(typed(Pos::body(1, 0)), [("x".into(), heading()), ("Body paragraph.".into(), None), ("Last".into(), None)]);
+        assert_eq!(typed(Pos::body(2, 0)), [("x".into(), None), ("Last".into(), None)]);
+    }
+}

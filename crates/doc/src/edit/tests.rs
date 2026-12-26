@@ -37,6 +37,28 @@ fn split_and_join() {
     assert_eq!(d.plain_text(StoryRef::Body), "Hello world");
 }
 
+/// What goes from the start of a paragraph on leaves the last one as it was, all of it or what is left; what is left of the
+/// first one is a merge, which looks as that one did.
+#[test]
+fn whole_paragraphs_take_their_look_with_them() {
+    let build = || {
+        let mut d = doc(&["Heading", "Second", "Body text"]);
+        d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().props.style = Some("Heading1".into());
+        d.para_mut(StoryRef::Body, &Path::top(2)).unwrap().mark.bold = Some(true);
+        d
+    };
+    let look = |d: &Document| (d.plain_text(StoryRef::Body), d.para(StoryRef::Body, &Path::top(0)).map(|p| (p.props.style.clone(), p.mark.bold)));
+    let mut d = build();
+    d.delete_range(&Pos::body(0, 0), &Pos::body(2, 0)).unwrap();
+    assert_eq!(look(&d), ("Body text".into(), Some((None, Some(true)))));
+    let mut d = build();
+    d.delete_range(&Pos::body(0, 0), &Pos::body(2, 5)).unwrap();
+    assert_eq!(look(&d), ("text".into(), Some((None, Some(true)))));
+    let mut d = build();
+    d.delete_range(&Pos::body(0, 4), &Pos::body(2, 5)).unwrap();
+    assert_eq!(look(&d), ("Headtext".into(), Some((Some("Heading1".into()), None))));
+}
+
 /// Pictures inside groups nested past the box depth limit are copied and remapped like any other:
 /// pasted into a document that uses their key for other bytes, or for none, each shows its own.
 #[test]

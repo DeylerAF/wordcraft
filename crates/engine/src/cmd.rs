@@ -459,6 +459,19 @@ pub fn type_text_with_lang(s: &mut Session, text: &str, language: Option<&str>) 
     insert_text(s, text, true, language, Pasting::default()).map(|_| ())
 }
 
+/// Takes the last paragraph mark out of a selection of whole paragraphs: what is typed over them is a paragraph of its own,
+/// as in Word, and does not run into the next one.
+fn leave_last_mark(s: &mut Session) {
+    let (a, b) = s.sel.ordered();
+    if a.off != 0 || b.off != 0 || a.story != b.story || a.path == b.path || a.path.parent() != b.path.parent() {
+        return;
+    }
+    let path = b.path.with_last(b.path.last().saturating_sub(1));
+    if let Some(off) = s.doc.para(b.story, &path).map(wordcraft_doc::Paragraph::len) {
+        s.sel = crate::Selection { anchor: a, focus: Pos { story: b.story, path, off } };
+    }
+}
+
 /// Inserts typed or pasted text at the caret: resolves field ends and content-control placeholders,
 /// deletes the selection, applies tracked-change insertions, and splits paragraphs at every typed
 /// line break or pasted paragraph separator. A pasted separator keeps the list semantics of pasted
@@ -492,6 +505,9 @@ fn insert_text(s: &mut Session, text: &str, enter: bool, language: Option<&str>,
     // The space is judged with the placeholder gone from the text before the caret and the
     // selection still there to read, and goes in once it is deleted.
     let space = pasting.smart_space && paste::wants_space(s, text.chars().next());
+    if enter && text.starts_with(|first| !matches!(first, '\r' | '\u{2029}')) {
+        leave_last_mark(s);
+    }
     let deletion = text::delete_text_selection_effect(s)?;
     // Typed text is new: never deleted, and not a formatting change of the text around it.
     props.fmt_change = None;
