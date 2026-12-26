@@ -111,3 +111,13 @@ fn a_paragraph_that_is_only_a_letter_has_none() {
     let bytes = crate::write(&document([paragraph("O", 3)])).unwrap();
     assert!(markup(&bytes, "word/document.xml").find("w:framePr").is_none());
 }
+
+#[test]
+fn a_frame_that_is_no_drop_cap_is_not_marked() {
+    // `dropCap="none"` is a plain frame: the reader joins no drop cap to it, so nothing may take
+    // the count's mark out of the text later. A `drop` frame of the same text is marked.
+    let frame = r#"<w:p><w:pPr><w:framePr w:dropCap="none" w:lines="2" w:wrap="around"/></w:pPr><w:r><w:t>Hello</w:t></w:r></w:p>"#;
+    assert_eq!(super::mark_letters(frame), None);
+    let drop = frame.replace("none", "drop");
+    assert!(super::mark_letters(&drop).is_some());
+}

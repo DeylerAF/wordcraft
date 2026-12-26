@@ -169,8 +169,10 @@ pub(crate) fn mark_letters(text: &str) -> Option<String> {
 /// Marks the first text of a frame paragraph that is a drop cap of letters only: plain runs of
 /// text, two to twelve characters with no space in them. `false` when it isn't one.
 fn mark_paragraph(paragraph: &mut El) -> bool {
+    // Only the values the reader joins as a drop cap ("drop" and "margin"): a frame that is
+    // `none` or says anything else gets no mark, which would stay in its text.
     let frame = paragraph.child("w:pPr").and_then(|look| look.child("w:framePr"));
-    if frame.and_then(|frame| frame.attr("w:dropCap")).is_none() {
+    if !matches!(frame.and_then(|frame| frame.attr("w:dropCap")), Some("drop" | "margin")) {
         return false;
     }
     if paragraph.elements().any(|e| !matches!(e.name.as_str(), "w:pPr" | "w:r")) {
