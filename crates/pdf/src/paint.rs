@@ -1,5 +1,8 @@
-use super::{Draw, Fill, FillRule, LineCap, NormalizedF32, Paint, Path, PathBuilder, Rect, Rgb, ShapeKind, Stroke, Surface, Transform, krilla, rgb};
+use super::{
+    Draw, Fill, FillRule, LineCap, NormalizedF32, Paint, Path, PathBuilder, Rect, Rgb, ShapeKind, Size, Stroke, Surface, Transform, krilla, rgb,
+};
 use wordcraft_doc::effects::Band;
+use wordcraft_layout::display::PathField;
 
 /// Largest page side we write (200", the PDF limit).
 const MAX_SIDE: f32 = 14_400.0;
@@ -64,8 +67,59 @@ pub(crate) fn paint_fill(p: &Paint) -> Fill {
             anti_alias: true,
         }
         .into(),
+        // Word's circle from a focus off the centre: a two-point radial gradient.
+        Paint::Field { field: PathField::Circles { from, r0, to, r1 }, stops: st } => krilla::paint::RadialGradient {
+            fx: from.0,
+            fy: from.1,
+            fr: *r0,
+            cx: to.0,
+            cy: to.1,
+            cr: *r1,
+            transform: Transform::default(),
+            spread_method: krilla::paint::SpreadMethod::Pad,
+            stops: stops(st),
+            anti_alias: true,
+        }
+        .into(),
+        // A picture field is drawn by [`fill_picture`]; this fills nothing.
+        Paint::Field { .. } => return fill(Rgb::BLACK, 0.0),
     };
     Fill { paint, opacity: NormalizedF32::ONE, rule: FillRule::NonZero }
+}
+
+/// Whether `p` is a path field that the PDF draws as a picture (a rectangle's or an ellipse's), not as
+/// a gradient.
+pub(crate) fn is_picture_field(p: &Paint) -> bool {
+    matches!(p, Paint::Field { field, .. } if !matches!(field, PathField::Circles { .. }))
+}
+
+/// The fill to set for a path in paint `p` (`None` for none): a picture field is drawn into `path`
+/// by [`fill_picture`] instead and leaves no fill behind.
+pub(crate) fn fill_for(s: &mut Surface, p: Option<&Paint>, path: &Path) -> Option<Fill> {
+    match p {
+        Some(p) if is_picture_field(p) => {
+            fill_picture(s, p, path);
+            None
+        }
+        Some(p) => Some(paint_fill(p)),
+        None => None,
+    }
+}
+
+/// Fills `path` with a picture of a rectangle's or an ellipse's path field `p`: its colours sampled
+/// at the pixels of its frame, laid over the frame and clipped to `path`. Nothing when `p` has no
+/// picture.
+pub(crate) fn fill_picture(s: &mut Surface, p: &Paint, path: &Path) {
+    let Paint::Field { field, .. } = p else { return };
+    let (Some(frame), Some((w, h))) = (field.frame(), p.field_size()) else { return };
+    let Some(rgba) = p.field_rgba(w, h, |c| c) else { return };
+    let Some(size) = Size::from_wh(frame.w, frame.h) else { return };
+    let img = krilla::image::Image::from_rgba8(rgba, w as u32, h as u32);
+    s.push_clip_path(path, &FillRule::NonZero);
+    s.push_transform(&Transform::from_translate(frame.x, frame.y));
+    s.draw_image(img, size);
+    s.pop();
+    s.pop();
 }
 
 pub(crate) fn ok(v: f32) -> bool {

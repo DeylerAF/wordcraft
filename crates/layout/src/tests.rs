@@ -19373,7 +19373,7 @@ fn space_after_stays_clear_before_a_numbered_paragraph_without_a_label() {
 /// gradients out from their focus to the farthest corner, transparency as opacity.
 #[test]
 fn shape_fills_paint_their_frame() {
-    use display::{Paint, paint_for};
+    use display::{Paint, PathField, paint_for};
     use std::sync::Arc;
     use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind, PathShape};
     use wordcraft_doc::wordart::GradStop;
@@ -19398,9 +19398,9 @@ fn shape_fills_paint_their_frame() {
         Some(Paint::Radial { c, r, .. }) => assert_eq!((c, (r * 100.0).round()), ((60.0, 45.0), (50f32.hypot(25.0) * 100.0).round())),
         o => panic!("{o:?}"),
     }
-    // From the top-left corner (a rectangular path, drawn circular).
+    // From the top-left corner: a rectangular path is a pyramid from that corner, not circles.
     match paint_for(&grad(GradientKind::Path { shape: PathShape::Rect, focus: [0.0, 0.0, 100.0, 100.0] }), frame) {
-        Some(Paint::Radial { c, .. }) => assert_eq!(c, (10.0, 20.0)),
+        Some(Paint::Field { field: PathField::Rect { focus, .. }, .. }) => assert_eq!((focus.x, focus.y, focus.w, focus.h), (10.0, 20.0, 0.0, 0.0)),
         o => panic!("{o:?}"),
     }
     assert_eq!(paint_for(&Fill::Solid { color: Rgb::WHITE, transparency: 70.0 }, frame), Some(Paint::Solid(Rgb::WHITE, 1.0 - 0.7)));
@@ -19410,6 +19410,147 @@ fn shape_fills_paint_their_frame() {
     assert_eq!(down.at(60.0, 999.0), (Rgb::WHITE, 0.6));
     let (c, a) = down.at(60.0, 45.0);
     assert!((c.0 as i32 - 128).abs() <= 1 && (a - 0.8).abs() < 1e-3, "{c:?} {a}");
+}
+
+/// Word's path gradients that aren't radial (#fades): a `circle` from a focus off the centre is two
+/// circles, a `rect` is a pyramid from its focus rectangle, and a `shape` on an ellipse follows the
+/// ellipse. Each gives its colour from its position: the focus is the first colour, the far side the
+/// last, and what lies between goes from one to the other.
+#[test]
+fn path_gradients_follow_word_off_the_centre() {
+    use display::{Paint, PathField, paint_for, paint_for_shape};
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind, PathShape};
+    use wordcraft_doc::para::ShapeKind;
+    use wordcraft_doc::wordart::GradStop;
+    let frame = Rect::new(10.0, 20.0, 100.0, 50.0);
+    let stops = vec![GradStop { pos: 0.0, color: Rgb::BLACK, transparency: 0.0 }, GradStop { pos: 100.0, color: Rgb::WHITE, transparency: 40.0 }];
+    let grad = |kind| Fill::Gradient(Arc::new(Gradient { stops: stops.clone(), kind, tile: None, rot_with_shape: true, flip: GradientFlip::None }));
+    let path = |shape, focus| grad(GradientKind::Path { shape, focus });
+    let at = |p: &Paint, x: f32, y: f32| p.at(x, y).0.0;
+    // A circle from the top left corner: the corner is the first colour, the far corner the last.
+    let corner = paint_for(&path(PathShape::Circle, [0.0, 0.0, 100.0, 100.0]), frame).unwrap();
+    assert!(matches!(corner, Paint::Field { field: PathField::Circles { .. }, .. }), "{corner:?}");
+    assert_eq!(corner.at(10.0, 20.0), (Rgb::BLACK, 1.0));
+    assert_eq!(corner.at(110.0, 70.0), (Rgb::WHITE, 0.6));
+    // Halfway from the focus to the far corner, the middle of the stops (not mixed as light: the
+    // two stops are not equally opaque).
+    let (mid, alpha) = corner.at(60.0, 45.0);
+    assert!((i32::from(mid.0) - 128).abs() <= 2 && (alpha - 0.8).abs() < 0.01, "{mid:?} {alpha}");
+    // A focus rectangle that is not a point is the first colour all over it.
+    let wide = paint_for(&path(PathShape::Circle, [20.0, 20.0, 20.0, 20.0]), frame).unwrap();
+    assert_eq!(wide.at(40.0, 35.0), (Rgb::BLACK, 1.0));
+    assert_eq!(wide.at(60.0, 45.0), (Rgb::BLACK, 1.0));
+    assert_eq!(at(&wide, 110.0, 70.0), Rgb::WHITE.0);
+    // A rectangle from the top left corner: the larger of the two shares, so a point on the diagonal
+    // is as far as the points level with it, and the far corner is the last colour.
+    let pyramid = paint_for(&path(PathShape::Rect, [0.0, 0.0, 100.0, 100.0]), frame).unwrap();
+    assert_eq!(pyramid.at(110.0, 70.0), (Rgb::WHITE, 0.6));
+    assert_eq!(pyramid.at(10.0, 20.0), (Rgb::BLACK, 1.0));
+    let pos = |p: &Paint, x: f32, y: f32| match p {
+        Paint::Field { field, .. } => field.position(x, y),
+        o => panic!("{o:?}"),
+    };
+    // A quarter of the way along each side is a quarter of the way out, and the centre half.
+    assert!((pos(&pyramid, 35.0, 32.5) - 0.25).abs() < 1e-4, "{}", pos(&pyramid, 35.0, 32.5));
+    assert!((pos(&pyramid, 60.0, 45.0) - 0.5).abs() < 1e-4, "{}", pos(&pyramid, 60.0, 45.0));
+    assert!((pos(&pyramid, 110.0, 20.0) - 1.0).abs() < 1e-4, "the side's far edge: {}", pos(&pyramid, 110.0, 20.0));
+    assert!((pos(&pyramid, 60.0, 70.0) - 1.0).abs() < 1e-4);
+    // Inside a centred focus rectangle of a rect path: the first colour.
+    let centred = paint_for(&path(PathShape::Rect, [25.0, 25.0, 25.0, 25.0]), frame).unwrap();
+    assert_eq!(at(&centred, 60.0, 45.0), Rgb::BLACK.0);
+    // A shape on an ellipse: the frame's ellipse has its edge at the middle of each side, and a
+    // centred focus gives the share of the way out along the ray.
+    let ellipse = paint_for_shape(&path(PathShape::Shape, [50.0, 50.0, 50.0, 50.0]), frame, ShapeKind::Ellipse).unwrap();
+    let t = |p: &Paint, x: f32, y: f32| match p {
+        Paint::Field { field, .. } => field.position(x, y),
+        o => panic!("{o:?}"),
+    };
+    assert!((t(&ellipse, 85.0, 45.0) - 0.5).abs() < 1e-3, "{}", t(&ellipse, 85.0, 45.0));
+    assert!((t(&ellipse, 110.0, 45.0) - 1.0).abs() < 1e-3);
+    let diagonal = |k: f32| (60.0 + 50.0 * k * std::f32::consts::FRAC_1_SQRT_2, 45.0 + 25.0 * k * std::f32::consts::FRAC_1_SQRT_2);
+    let (dx, dy) = diagonal(1.0);
+    assert!((t(&ellipse, dx, dy) - 1.0).abs() < 1e-3, "on the outline: {}", t(&ellipse, dx, dy));
+    // Off the centre (a corner): the outline is still where t is one, and halfway from the corner to
+    // it is halfway through the colours.
+    let off = paint_for_shape(&path(PathShape::Shape, [0.0, 0.0, 100.0, 100.0]), frame, ShapeKind::Ellipse).unwrap();
+    let k = 1.0 + std::f32::consts::FRAC_1_SQRT_2;
+    let outline = (10.0 + 50.0 * k, 20.0 + 25.0 * k);
+    assert!((t(&off, outline.0, outline.1) - 1.0).abs() < 1e-3, "{}", t(&off, outline.0, outline.1));
+    let half = (10.0 + (outline.0 - 10.0) / 2.0, 20.0 + (outline.1 - 20.0) / 2.0);
+    assert!((t(&off, half.0, half.1) - 0.5).abs() < 1e-3, "{}", t(&off, half.0, half.1));
+    // A rectangle shape is the rectangle path.
+    let as_rect = paint_for_shape(&path(PathShape::Shape, [0.0, 0.0, 100.0, 100.0]), frame, ShapeKind::Rectangle).unwrap();
+    assert!(matches!(as_rect, Paint::Field { field: PathField::Rect { .. }, .. }), "{as_rect:?}");
+    // Hostile input: an empty frame, an inverted focus and a NaN point do not panic and stay in range.
+    let empty = paint_for_shape(&path(PathShape::Rect, [30.0, 30.0, 30.0, 30.0]), Rect::new(5.0, 5.0, 0.0, 0.0), ShapeKind::Ellipse).unwrap();
+    let inverted = paint_for_shape(&path(PathShape::Shape, [70.0, 70.0, 70.0, 70.0]), frame, ShapeKind::Ellipse).unwrap();
+    let round = paint_for(&path(PathShape::Circle, [90.0, 0.0, 90.0, 0.0]), frame).unwrap();
+    for p in [&empty, &inverted, &round] {
+        for (x, y) in [(f32::NAN, 1.0), (10.0, 20.0), (60.0, 45.0), (1e30, -1e30), (5.0, 5.0)] {
+            let (c, a) = p.at(x, y);
+            assert!(a.is_finite() && (0.0..=1.0).contains(&a), "{c:?} {a}");
+        }
+    }
+}
+
+/// A circle path whose focus is the whole frame (`fillToRect` all zeros, which is what an empty one
+/// means) is its first colour all over: there is no way out from the focus for the others.
+#[test]
+fn a_circle_focus_that_is_the_whole_frame_is_the_first_colour() {
+    use display::{Paint, paint_for};
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind, PathShape};
+    use wordcraft_doc::wordart::GradStop;
+    let stops = vec![GradStop { pos: 0.0, color: Rgb(1, 2, 3), transparency: 40.0 }, GradStop { pos: 100.0, color: Rgb::WHITE, transparency: 0.0 }];
+    let kind = GradientKind::Path { shape: PathShape::Circle, focus: [0.0; 4] };
+    let fill = Fill::Gradient(Arc::new(Gradient { stops, kind, tile: None, rot_with_shape: true, flip: GradientFlip::None }));
+    assert_eq!(paint_for(&fill, Rect::new(10.0, 20.0, 100.0, 50.0)), Some(Paint::Solid(Rgb(1, 2, 3), 0.6)));
+}
+
+/// A picture or a canvas has a rectangle for its outline, so a `shape` path gradient on it is the
+/// rectangle's pyramid, not the centred radial that an unknown outline gets.
+#[test]
+fn a_shape_path_on_a_picture_is_the_rectangle_path() {
+    use display::{Paint, PathField, paint_for};
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind, PathShape};
+    use wordcraft_doc::wordart::GradStop;
+    let frame = Rect::new(10.0, 20.0, 100.0, 50.0);
+    let stops = vec![GradStop { pos: 0.0, color: Rgb::BLACK, transparency: 0.0 }, GradStop { pos: 100.0, color: Rgb::WHITE, transparency: 0.0 }];
+    let fill = Fill::Gradient(Arc::new(Gradient {
+        stops,
+        kind: GradientKind::Path { shape: PathShape::Shape, focus: [0.0, 0.0, 100.0, 100.0] },
+        tile: None,
+        rot_with_shape: true,
+        flip: GradientFlip::None,
+    }));
+    let picture = paint_for(&fill, frame).unwrap();
+    assert!(matches!(picture, Paint::Field { field: PathField::Rect { .. }, .. }), "{picture:?}");
+    assert_eq!(picture.at(110.0, 70.0), (Rgb::WHITE, 1.0));
+    assert_eq!(picture.at(10.0, 20.0), (Rgb::BLACK, 1.0));
+}
+
+/// A centred focus band (a rectangle down the middle of the frame, full height): the point on its
+/// axis, where the double root of the two circles falls, is the first colour, as are the points
+/// inside it. Rounding can put that double root a hair below zero, which must not make it the last.
+#[test]
+fn a_centred_circle_focus_band_is_the_first_colour_at_its_centre() {
+    use display::{Paint, paint_for};
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind, PathShape};
+    use wordcraft_doc::wordart::GradStop;
+    let frame = Rect::new(10.0, 20.0, 100.0, 50.0);
+    let stops = vec![GradStop { pos: 0.0, color: Rgb::BLACK, transparency: 0.0 }, GradStop { pos: 100.0, color: Rgb::WHITE, transparency: 0.0 }];
+    let path = |focus| {
+        Fill::Gradient(Arc::new(Gradient {
+            stops: stops.clone(),
+            kind: GradientKind::Path { shape: PathShape::Circle, focus },
+            tile: None,
+            rot_with_shape: true,
+            flip: GradientFlip::None,
+        }))
+    };
+    let band = paint_for(&path([30.0, 0.0, 30.0, 0.0]), frame).unwrap();
+    assert!(matches!(band, Paint::Field { .. }), "{band:?}");
+    assert_eq!(band.at(60.0, 45.0), (Rgb::BLACK, 1.0), "the centre of a centred focus");
+    assert_eq!(band.at(45.0, 32.5), (Rgb::BLACK, 1.0), "inside the band");
 }
 
 /// Word mixes two colours that share all of a gradient as light, and more of them, or two that
@@ -19442,17 +19583,17 @@ fn a_gradient_of_two_colors_is_mixed_as_light() {
 /// what the turned shape covers there.
 #[test]
 fn a_gradient_that_stays_put_keeps_its_direction_on_the_page() {
-    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind};
+    use wordcraft_doc::fill::{Gradient, GradientFlip, GradientKind, PathShape};
     use wordcraft_doc::para::{Float, ShapeKind};
     use wordcraft_doc::wordart::GradStop;
+    crate::test_fonts();
     let (red, blue) = (Rgb(255, 0, 0), Rgb(0, 0, 255));
-    // The colours at the left, the right, the top and the bottom of the page's box of a shape 60 by 30
-    // points, turned a quarter to the right.
-    let shown = |rot_with_shape: bool| {
+    // The colours at `places` of the page's box (from its middle) of a shape 60 by 30 points, turned a
+    // quarter to the right.
+    let shown = |outline: ShapeKind, kind: GradientKind, rot_with_shape: bool, places: [(f32, f32); 4]| {
         let stops = [(0.0, red), (100.0, blue)].map(|(pos, color)| GradStop { pos, color, transparency: 0.0 }).to_vec();
-        let kind = GradientKind::Linear { angle: 0.0, scaled: false };
         let shape = InlineObject::Shape {
-            kind: ShapeKind::Rectangle,
+            kind: outline,
             w: 60.0,
             h: 30.0,
             fill: Some(Fill::Gradient(Arc::new(Gradient { stops, kind, tile: None, rot_with_shape, flip: GradientFlip::None }))),
@@ -19472,7 +19613,7 @@ fn a_gradient_that_stays_put_keeps_its_direction_on_the_page() {
             _ => None,
         });
         let Some((cx, cy, spin, display::Draw::Shape { fill: Some(paint), .. })) = turned else { panic!("{draws:?}") };
-        [(-14.9, 0.0), (14.9, 0.0), (0.0, -29.9), (0.0, 29.9)].map(|(dx, dy)| {
+        places.map(|(dx, dy)| {
             let (x, y) = spin.unapply(cx, cy, cx + dx, cy + dy);
             let Rgb(r, _, b) = paint.at(x, y).0;
             if r > 240 && b < 40 {
@@ -19484,8 +19625,18 @@ fn a_gradient_that_stays_put_keeps_its_direction_on_the_page() {
             }
         })
     };
-    assert_eq!(shown(true), ['-', '-', 'r', 'b'], "it turns with the shape");
-    assert_eq!(shown(false), ['r', 'b', '-', '-'], "from left to right on the page");
+    let across = GradientKind::Linear { angle: 0.0, scaled: false };
+    let sides = [(-14.9, 0.0), (14.9, 0.0), (0.0, -29.9), (0.0, 29.9)];
+    assert_eq!(shown(ShapeKind::Rectangle, across, true, sides), ['-', '-', 'r', 'b'], "it turns with the shape");
+    assert_eq!(shown(ShapeKind::Rectangle, across, false, sides), ['r', 'b', '-', '-'], "from left to right on the page");
+    // Out from the top left corner, which a turn takes to the top right one.
+    let corners = [(-14.99, -29.99), (14.99, -29.99), (-14.99, 29.99), (14.99, 29.99)];
+    let outlines = [ShapeKind::Rectangle, ShapeKind::Ellipse];
+    for (outline, shape) in outlines.into_iter().flat_map(|o| [PathShape::Circle, PathShape::Rect, PathShape::Shape].map(|s| (o, s))) {
+        let out = GradientKind::Path { shape, focus: [0.0, 0.0, 100.0, 100.0] };
+        assert_eq!(shown(outline, out, true, corners), ['b', 'r', 'b', 'b'], "{outline:?} {shape:?}: it turns with the shape");
+        assert_eq!(shown(outline, out, false, corners), ['r', 'b', 'b', 'b'], "{outline:?} {shape:?}: from the corner of the page's box");
+    }
 }
 
 #[test]

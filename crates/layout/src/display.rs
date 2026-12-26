@@ -22,6 +22,7 @@ mod options;
 mod outline;
 mod page;
 mod paint;
+mod pathfield;
 mod picture;
 mod preset;
 
@@ -35,7 +36,8 @@ pub use objects::{graphic_draws, seg_path};
 pub use options::{BalloonMode, ChangeBar, CommentDisplay, DeleteMark, DisplayOptions, FormattingMarks, InsertMark, MarkupOptions};
 pub(crate) use page::rule_width;
 pub use page::{CHANGE_BAR, ItemDisplay, MOVE_COLOR, object_display, page_display, page_layers, revision_color};
-pub use paint::{Paint, Stroke, paint_for};
+pub use paint::{Paint, Stroke, paint_for, paint_for_shape};
+pub use pathfield::{PathField, Turn};
 
 #[derive(Clone, Debug)]
 pub enum Draw {

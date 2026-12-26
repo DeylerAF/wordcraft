@@ -1,7 +1,9 @@
 use super::export::Fit;
 use super::glyphs::{baseline, cluster_ends, glyph_id, glyph_outlines, left_to_right, split_clusters_with_actual, visual_order};
 use super::options::{PdfError, PdfOptions};
-use super::paint::{append_path, band_path, clipping, fill, grown, norm, ok, paint_fill, pdf_line_cap, rect_path, shape_effects, shape_path};
+use super::paint::{
+    append_path, band_path, clipping, fill, fill_for, grown, norm, ok, paint_fill, pdf_line_cap, rect_path, shape_effects, shape_path,
+};
 use super::picture::{Vector, build_vector, load_image, paint_of, vector_picture};
 use super::tags::{Role, TagEntry, build_tag_tree, figure_alt, graphic_alt, holds_picture, holds_text};
 use super::{

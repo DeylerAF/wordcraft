@@ -14,8 +14,8 @@ use wordcraft_doc::para::ShapeKind;
 use wordcraft_doc::props::Rgb;
 use wordcraft_fonts::FontDb;
 use wordcraft_layout::Page;
-use wordcraft_layout::display::Paint;
 use wordcraft_layout::display::{DisplayOptions, Draw, Stroke, page_layers};
+use wordcraft_layout::display::{Paint, PathField};
 
 mod media;
 
@@ -141,6 +141,8 @@ fn set_paint_inked(ctx: &mut RenderContext, p: &Paint, ink: impl Fn(Rgb) -> Rgb)
     let stops = |stops: &[(f32, Rgb, f32)]| -> Vec<peniko::ColorStop> {
         stops.iter().map(|(o, c, a)| peniko::ColorStop::from((o.clamp(0.0, 1.0), color(ink(*c), *a)))).collect()
     };
+    // Only a picture of a path field sets a paint transform; the others are in page points.
+    ctx.reset_paint_transform();
     match p {
         Paint::Solid(c, a) => ctx.set_paint(color(ink(*c), *a)),
         Paint::Linear { p0, p1, stops: s } => ctx.set_paint(
@@ -152,6 +154,26 @@ fn set_paint_inked(ctx: &mut RenderContext, p: &Paint, ink: impl Fn(Rgb) -> Rgb)
             let stops = stops(s);
             let gradient = peniko::Gradient::new_radial((f64::from(c.0), f64::from(c.1)), *r);
             ctx.set_paint(gradient.with_stops(stops.as_slice()).with_interpolation_alpha_space(APART))
+        }
+        // Word's circle from a focus off the centre: a two-point radial gradient.
+        Paint::Field { field: PathField::Circles { from, r0, to, r1 }, stops: s } => {
+            let gradient =
+                peniko::Gradient::new_two_point_radial((f64::from(from.0), f64::from(from.1)), *r0, (f64::from(to.0), f64::from(to.1)), *r1);
+            ctx.set_paint(gradient.with_stops(stops(s).as_slice()).with_interpolation_alpha_space(APART))
+        }
+        // A rectangle's or an ellipse's: a small picture of its colours, laid over its frame.
+        Paint::Field { field, .. } => {
+            let picture = field.frame().zip(p.field_size()).and_then(|(frame, (w, h))| {
+                let pixels = premul_pixmap(w as u32, h as u32, &p.field_rgba(w, h, &ink)?)?;
+                let to_frame = Affine::scale_non_uniform(f64::from(frame.w) / w as f64, f64::from(frame.h) / h as f64);
+                Some((pixels, Affine::translate((f64::from(frame.x), f64::from(frame.y))) * to_frame))
+            });
+            let Some((pixels, over_frame)) = picture else { return ctx.set_paint(color(Rgb::BLACK, 0.0)) };
+            ctx.set_paint(vello_cpu::Image {
+                image: vello_cpu::ImageSource::Pixmap(Arc::new(pixels)),
+                sampler: peniko::ImageSampler::default().with_quality(peniko::ImageQuality::Medium),
+            });
+            ctx.set_paint_transform(over_frame);
         }
     }
 }

@@ -189,7 +189,7 @@ pub(super) struct ShapeLook<'a> {
 pub(super) fn shape_draws(rect: Rect, look: &ShapeLook, opts: &DisplayOptions, out: &mut Vec<Draw>) {
     let ShapeLook { kind, fill, stroke, stroke_width, effects, freeform, extra, spin } = *look;
     // Freeforms are painted across the shape's frame, not each path's bounds.
-    let fill = fill.and_then(|f| paint_in(f, rect, spin));
+    let fill = fill.and_then(|f| paint_in(f, rect, spin, kind));
     if kind.is_open() {
         line_draws(rect, kind, stroke, stroke_width, effects, extra, out);
         return;

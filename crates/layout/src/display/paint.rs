@@ -1,5 +1,7 @@
+use super::pathfield::{PathField, Turn};
 use super::{Rect, Rgb, Spin};
 use wordcraft_doc::effects::Band;
+use wordcraft_doc::para::ShapeKind;
 
 /// How an area is painted: one colour or a gradient (page points), opacities 0..1.
 #[derive(Clone, Debug, PartialEq)]
@@ -17,6 +19,12 @@ pub enum Paint {
         r: f32,
         stops: Vec<(f32, Rgb, f32)>,
     },
+    /// A path gradient that isn't one of these (Word's `circle` off its centre, `rect` and `shape`
+    /// paths): the place of a point on the stops is its position in `field`.
+    Field {
+        field: PathField,
+        stops: Vec<(f32, Rgb, f32)>,
+    },
 }
 
 impl Paint {
@@ -31,6 +39,7 @@ impl Paint {
             Paint::Solid(c, x) => Paint::Solid(*c, x * a),
             Paint::Linear { p0, p1, stops } => Paint::Linear { p0: *p0, p1: *p1, stops: fade(stops) },
             Paint::Radial { c, r, stops } => Paint::Radial { c: *c, r: *r, stops: fade(stops) },
+            Paint::Field { field, stops } => Paint::Field { field: *field, stops: fade(stops) },
         }
     }
     /// This paint with `share` of white mixed into every colour, or of black when negative: the
@@ -45,6 +54,7 @@ impl Paint {
             Paint::Solid(c, x) => Paint::Solid(shade(c), *x),
             Paint::Linear { p0, p1, stops: s } => Paint::Linear { p0: *p0, p1: *p1, stops: stops(s) },
             Paint::Radial { c, r, stops: s } => Paint::Radial { c: *c, r: *r, stops: stops(s) },
+            Paint::Field { field, stops: s } => Paint::Field { field: *field, stops: stops(s) },
         }
     }
     /// Inset soft-edge paints of a shape whose shorter side is `side`. Solid bands composite to the
@@ -69,6 +79,7 @@ impl Paint {
                 (stops, ((x - p0.0) * d.0 + (y - p0.1) * d.1) / (d.0 * d.0 + d.1 * d.1).max(1e-6))
             }
             Paint::Radial { c, r, stops } => (stops, (x - c.0).hypot(y - c.1) / r.max(1e-6)),
+            Paint::Field { field, stops } => (stops, field.position(x, y)),
         };
         let (Some(first), Some(last)) = (stops.first(), stops.last()) else { return (Rgb::BLACK, 0.0) };
         let t = if t.is_finite() { t } else { 0.0 };
@@ -81,13 +92,58 @@ impl Paint {
     }
 }
 
-/// How shape fill `fill` paints the shape's frame `frame` (#1500). A linear gradient runs across
-/// the frame at its angle (`scaled`: the angle of the frame squashed to a square); a path
-/// gradient runs from the centre of its focus rectangle out to the farthest corner, drawn
-/// circular whatever its outline (rectangular and shape-following ones are approximated).
-/// `tileRect` and `flip` are kept but not drawn. `None` for no fill.
+impl Paint {
+    /// The pixel size a [`Paint::Field`] is sampled at (for a picture of it): 2 pixels to the point
+    /// for a small frame, at most 256 pixels on its longest side. `None` for the other paints.
+    pub fn field_size(&self) -> Option<(usize, usize)> {
+        let Paint::Field { field, .. } = self else { return None };
+        let frame = field.frame()?;
+        let long = frame.w.max(frame.h);
+        if !(long.is_finite() && long > 0.0) {
+            return Some((1, 1));
+        }
+        let scale = (256.0 / long).min(2.0);
+        let side = |v: f32| ((v * scale).ceil().clamp(1.0, 256.0)) as usize;
+        Some((side(frame.w), side(frame.h)))
+    }
+
+    /// The colours of a [`Paint::Field`] sampled at `w` x `h` pixel centres of its frame, row by row
+    /// from the top left, as non-premultiplied RGBA bytes with each colour passed through `ink`.
+    /// `None` for the other paints, and when the samples would not fit a picture.
+    pub fn field_rgba(&self, w: usize, h: usize, ink: impl Fn(Rgb) -> Rgb) -> Option<Vec<u8>> {
+        let Paint::Field { field, .. } = self else { return None };
+        let frame = field.frame()?;
+        if w == 0 || h == 0 || w > 256 || h > 256 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(w * h * 4);
+        for j in 0..h {
+            let y = frame.y + frame.h * (j as f32 + 0.5) / h as f32;
+            for i in 0..w {
+                let x = frame.x + frame.w * (i as f32 + 0.5) / w as f32;
+                let (c, a) = self.at(x, y);
+                let c = ink(c);
+                let a = if a.is_finite() { a.clamp(0.0, 1.0) } else { 1.0 };
+                out.extend([c.0, c.1, c.2, (a * 255.0).round() as u8]);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// [`paint_for_shape`] for a picture, a picture's outline or a canvas, which are rectangles.
 pub fn paint_for(fill: &wordcraft_doc::fill::Fill, frame: Rect) -> Option<Paint> {
-    use wordcraft_doc::fill::{Fill, GradientKind};
+    paint_for_shape(fill, frame, ShapeKind::Rectangle)
+}
+
+/// How fill `fill` paints a shape of `kind` in its frame `frame` (#1500). A linear gradient runs
+/// across the frame at its angle (`scaled`: the angle of the frame squashed to a square). A path
+/// gradient runs out from its focus rectangle: to the circle around the frame (`circle`), to the
+/// sides of the frame (`rect`), or to the outline of an ellipse or a rectangle (`shape`; for another
+/// outline it is circles about the focus). `tileRect` and `flip` are kept but not drawn. `None` for no
+/// fill.
+pub fn paint_for_shape(fill: &wordcraft_doc::fill::Fill, frame: Rect, kind: ShapeKind) -> Option<Paint> {
+    use wordcraft_doc::fill::{Fill, GradientKind, PathShape};
     let g = match fill.sanitized()? {
         Fill::Solid { color, transparency } => return Some(Paint::Solid(color, 1.0 - transparency / 100.0)),
         Fill::Gradient(g) => g,
@@ -104,31 +160,82 @@ pub fn paint_for(fill: &wordcraft_doc::fill::Fill, frame: Rect) -> Option<Paint>
             let half = (frame.w * dx.abs() + frame.h * dy.abs()) / 2.0;
             Paint::Linear { p0: (cx - dx * half, cy - dy * half), p1: (cx + dx * half, cy + dy * half), stops }
         }
-        GradientKind::Path { focus: [l, t, r, b], .. } => {
-            let x0 = frame.x + frame.w * l / 100.0;
-            let x1 = frame.right() - frame.w * r / 100.0;
-            let y0 = frame.y + frame.h * t / 100.0;
-            let y1 = frame.bottom() - frame.h * b / 100.0;
-            let c = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            let corners = [(frame.x, frame.y), (frame.right(), frame.y), (frame.x, frame.bottom()), (frame.right(), frame.bottom())];
-            let r = corners.iter().map(|(x, y)| (x - c.0).hypot(y - c.1)).fold(0.0f32, f32::max);
-            Paint::Radial { c, r: r.max(0.01), stops }
+        GradientKind::Path { shape, focus: [l, t, r, b] } => {
+            let (mut x0, mut y0) = (frame.x + frame.w * l / 100.0, frame.y + frame.h * t / 100.0);
+            let (mut x1, mut y1) = (frame.right() - frame.w * r / 100.0, frame.bottom() - frame.h * b / 100.0);
+            // An inverted focus (the insets overlap) is the point between them.
+            if x1 < x0 {
+                (x0, x1) = ((x0 + x1) / 2.0, (x0 + x1) / 2.0);
+            }
+            if y1 < y0 {
+                (y0, y1) = ((y0 + y1) / 2.0, (y0 + y1) / 2.0);
+            }
+            let focus = Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0));
+            let frame = Rect::new(frame.x, frame.y, frame.w.max(0.0), frame.h.max(0.0));
+            let field = |field| Paint::Field { field, stops: stops.clone() };
+            match (shape, kind) {
+                (PathShape::Rect, _) => field(PathField::Rect { focus, frame, turn: None }),
+                (PathShape::Shape, ShapeKind::Ellipse) => field(PathField::Ellipse { focus, frame, turn: None }),
+                (PathShape::Shape, ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::TextBox) => {
+                    field(PathField::Rect { focus, frame, turn: None })
+                }
+                (PathShape::Circle, _) => circle_paint(focus, frame, stops),
+                // An outline we don't know: circular from the centre of the focus, as before.
+                (PathShape::Shape, _) => {
+                    let c = (focus.x + focus.w / 2.0, focus.y + focus.h / 2.0);
+                    let corners = [(frame.x, frame.y), (frame.right(), frame.y), (frame.x, frame.bottom()), (frame.right(), frame.bottom())];
+                    let r = corners.iter().map(|(x, y)| (x - c.0).hypot(y - c.1)).fold(0.0f32, f32::max);
+                    Paint::Radial { c, r: r.max(0.01), stops }
+                }
+            }
         }
     })
 }
 
-/// [`paint_for`] for a shape that is drawn turned by `spin` (all the turns it is drawn inside): a
-/// gradient that doesn't turn with its shape (`rotWithShape`) runs in its direction on the page,
+/// A `circle` path: radial from the centre of the frame to its corners when the focus is the point
+/// there, else two circles (see [`PathField::Circles`]).
+fn circle_paint(focus: Rect, frame: Rect, stops: Vec<(f32, Rgb, f32)>) -> Paint {
+    let centre = (frame.x + frame.w / 2.0, frame.y + frame.h / 2.0);
+    let big = frame.w.hypot(frame.h) / 2.0;
+    let fc = (focus.x + focus.w / 2.0, focus.y + focus.h / 2.0);
+    let at_centre = (fc.0 - centre.0).abs() <= 1e-4 * (1.0 + frame.w.abs()) && (fc.1 - centre.1).abs() <= 1e-4 * (1.0 + frame.h.abs());
+    if focus.w == 0.0 && focus.h == 0.0 && at_centre {
+        return Paint::Radial { c: centre, r: big.max(0.01), stops };
+    }
+    // The focus is at most on the circle around the frame, where Word has one in a corner.
+    let (dx, dy) = (fc.0 - centre.0, fc.1 - centre.1);
+    let dist = dx.hypot(dy);
+    let k = if dist > big { big / dist } else { 1.0 };
+    let from = (centre.0 + dx * k, centre.1 + dy * k);
+    let r0 = focus.w.hypot(focus.h) / 2.0;
+    // A focus with all of the frame in it is the first colour, and leaves no room for the others.
+    if let Some((_, color, alpha)) = stops.first().filter(|_| r0 >= (big + dist * k) * 0.9999) {
+        return Paint::Solid(*color, *alpha);
+    }
+    Paint::Field { field: PathField::Circles { from, r0, to: centre, r1: big }, stops }
+}
+
+/// [`paint_for_shape`] for a shape that is drawn turned by `spin` (all the turns it is drawn inside):
+/// a gradient that doesn't turn with its shape (`rotWithShape`) runs in its direction on the page,
 /// across the box that the turned frame covers there.
-pub(super) fn paint_in(fill: &wordcraft_doc::fill::Fill, frame: Rect, spin: Spin) -> Option<Paint> {
+pub(super) fn paint_in(fill: &wordcraft_doc::fill::Fill, frame: Rect, spin: Spin, kind: ShapeKind) -> Option<Paint> {
     let stays = matches!(fill, wordcraft_doc::fill::Fill::Gradient(g) if !g.rot_with_shape) && !spin.is_identity();
     if !stays {
-        return paint_for(fill, frame);
+        return paint_for_shape(fill, frame, kind);
     }
     let back = |(x, y): (f32, f32)| spin.unapply(frame.x + frame.w / 2.0, frame.y + frame.h / 2.0, x, y);
-    Some(match paint_for(fill, spin.bounds(frame))? {
+    Some(match paint_for_shape(fill, spin.bounds(frame), kind)? {
         Paint::Linear { p0, p1, stops } => Paint::Linear { p0: back(p0), p1: back(p1), stops },
         Paint::Radial { c, r, stops } => Paint::Radial { c: back(c), r, stops },
+        Paint::Field { field, stops } => {
+            let turn = Some(Turn { spin, frame });
+            let field = match field {
+                PathField::Circles { from, r0, to, r1 } => PathField::Circles { from: back(from), r0, to: back(to), r1 },
+                PathField::Rect { focus, frame, .. } => PathField::Rect { focus, frame, turn },
+                PathField::Ellipse { focus, frame, .. } => PathField::Ellipse { focus, frame, turn },
+            };
+            Paint::Field { field, stops }
+        }
         solid => solid,
     })
 }

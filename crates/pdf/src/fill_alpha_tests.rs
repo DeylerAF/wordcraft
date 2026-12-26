@@ -22,6 +22,8 @@ struct Paints {
     fills: Vec<PaintedPath>,
     strokes: Vec<PaintedPath>,
     groups: Vec<f32>,
+    /// Pictures drawn (a rectangle's or an ellipse's path gradient is one).
+    images: usize,
 }
 
 impl Device<'_> for Paints {
@@ -47,7 +49,9 @@ impl Device<'_> for Paints {
         let _ = self.groups.pop();
     }
     fn draw_glyph(&mut self, _: &Glyph<'_>, _: kurbo::Affine, _: kurbo::Affine, _: &Paint<'_>, _: &GlyphDrawMode) {}
-    fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {}
+    fn draw_image(&mut self, _: Image<'_, '_>, _: kurbo::Affine) {
+        self.images += 1;
+    }
 }
 
 impl Paints {
@@ -69,7 +73,7 @@ fn paints(shape: InlineObject) -> Paints {
     let bytes = export(&doc, &PdfOptions { tagged: false, ..Default::default() }).unwrap();
     let pdf = hayro_syntax::Pdf::new(bytes).unwrap();
     let cache = InterpreterCache::new();
-    let mut paints = Paints { fills: Vec::new(), strokes: Vec::new(), groups: vec![1.0] };
+    let mut paints = Paints { fills: Vec::new(), strokes: Vec::new(), groups: vec![1.0], images: 0 };
     for page in pdf.pages().iter() {
         let bounds = page.media_box();
         let (width, height) = (bounds.width(), bounds.height());
@@ -100,6 +104,24 @@ fn shape(kind: ShapeKind, transparency: f32, effects: ShapeEffects) -> InlineObj
 
 fn close(actual: f32, want: f32) {
     assert!((actual - want).abs() < ALPHA_TOLERANCE, "{actual} != {want}");
+}
+
+/// A rectangle's path gradient (Word's `rect`, from its top left corner) has no PDF gradient of its
+/// own: it is drawn as one picture, clipped to the shape, and the shape fills nothing else.
+#[test]
+fn a_rect_path_gradient_is_one_clipped_picture() {
+    use std::sync::Arc;
+    use wordcraft_doc::fill::{Fill, Gradient, GradientFlip, GradientKind, PathShape};
+    use wordcraft_doc::wordart::GradStop;
+    let mut item = shape(ShapeKind::Rectangle, 0.0, ShapeEffects::default());
+    if let InlineObject::Shape { fill, .. } = &mut item {
+        let stops = vec![GradStop { pos: 0.0, color: RED, transparency: 0.0 }, GradStop { pos: 100.0, color: GREEN, transparency: 0.0 }];
+        let kind = GradientKind::Path { shape: PathShape::Rect, focus: [0.0, 0.0, 100.0, 100.0] };
+        *fill = Some(Fill::Gradient(Arc::new(Gradient { stops, kind, tile: None, rot_with_shape: true, flip: GradientFlip::None })));
+    }
+    let paints = paints(item);
+    assert_eq!(paints.images, 1);
+    assert!(paints.fills.is_empty(), "{}", paints.fills.len());
 }
 
 #[test]
