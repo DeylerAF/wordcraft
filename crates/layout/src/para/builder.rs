@@ -14,7 +14,7 @@ pub(super) struct Builder<'a> {
     pub(super) db: &'a wordcraft_fonts::FontDb,
     pub(super) styles: Vec<StyleRun>,
     /// Hash of a style's format → (index in `styles`, small caps, twin fallback height), see `style`.
-    pub(super) style_index: std::collections::HashMap<u64, Vec<(u32, bool, bool)>>,
+    pub(super) style_index: std::collections::HashMap<u64, Vec<(u32, bool, bool, bool)>>,
     pub(super) glyphs: Vec<Glyph>,
     pub(super) clusters: Vec<Cluster>,
     /// Bidi level per byte of the paragraph text (empty: all left to right).
@@ -172,6 +172,7 @@ impl<'a> Builder<'a> {
                 _ => rc_cs.is_some() && rc.uses_complex(dc),
             };
             let primary = if complex { primary_cs.unwrap_or(primary) } else { primary };
+            let asked = rc_cs.filter(|_| complex).map_or(rc, |cs| cs);
             let (bold, italic) = if complex { (rc.bold_cs, rc.italic_cs) } else { (rc.bold, rc.italic) };
             // A mark stays in the face of the character it belongs to (Arabic harakat with their
             // letter, so the letters join) while that face draws it. When it doesn't, the
@@ -181,9 +182,8 @@ impl<'a> Builder<'a> {
             // complex-script text it stays with its letter (#7865). A cluster is matched once, at
             // its first mark the face lacks: matching it again at every later mark would make a
             // long run of marks quadratic.
-            let twin_for = |face: Option<FaceRef>, ch: char| {
-                face.is_some_and(|f| is_times_twin(&primary.family) && !f.is_east_asian() && (!draws_something(ch) || times_new_roman_covers(ch)))
-            };
+            let own = |ch: char| asked_covers(&asked.font, primary, ch);
+            let twin_for = |face: Option<FaceRef>, ch: char| face.is_some_and(|f| !f.is_east_asian() && own(ch));
             let mut with_base = false;
             let mut moved = None;
             if let Some(mut k) = cur.filter(|_| mark) {
@@ -204,8 +204,7 @@ impl<'a> Builder<'a> {
                                     seg_start = at;
                                 }
                                 let face = (f.id() != primary.id()).then_some(f);
-                                let twin_height = face.is_some_and(|f| is_times_twin(&primary.family) && !f.is_east_asian())
-                                    && all.chars().all(|ch| !draws_something(ch) || times_new_roman_covers(ch));
+                                let twin_height = face.is_some_and(|f| !f.is_east_asian()) && all.chars().all(own);
                                 cur = Some(SegKey { face, twin_height, ..k });
                                 moved = Some((face, twin_height));
                             } else {
@@ -216,7 +215,7 @@ impl<'a> Builder<'a> {
                         (None, _) => with_base = k.complex || k.rtl,
                     }
                 }
-                if with_base && k.twin_height && draws_something(dc) && !times_new_roman_covers(dc) {
+                if with_base && k.twin_height && !own(dc) {
                     let cluster_start = base.map(|(at, _)| at).filter(|&at| at >= seg_start).unwrap_or(seg_start);
                     if cluster_start > seg_start {
                         segs.push((seg_start, cluster_start, k));
@@ -272,12 +271,27 @@ impl<'a> Builder<'a> {
     }
 
     /// Style index for a resolved char in `face` (caps-scaled `size` override for small caps,
-    /// `twin_height` when a fallback char keeps a Times New Roman twin's line height).
+    /// `twin_height` when a fallback char keeps the line height of the font asked for).
     pub(super) fn style(&mut self, rc: &Arc<ResolvedChar>, face_override: Option<FaceRef>, small: bool, twin_height: bool) -> u32 {
+        self.style_with_script(rc, face_override, small, twin_height, false)
+    }
+
+    /// [`Self::style`] for a piece that holds Arabic or Hebrew letters the font asked for lacks
+    /// (`script`, see [`script_piece`]): its line is the one Word gives those letters.
+    pub(super) fn style_with_script(
+        &mut self,
+        rc: &Arc<ResolvedChar>,
+        face_override: Option<FaceRef>,
+        small: bool,
+        twin_height: bool,
+        script: bool,
+    ) -> u32 {
         let family = lookup_family_in(self.db, self.env.doc, &rc.font);
         let r = wordcraft_fonts::word::resolve_in(self.db, family, rc.bold, rc.italic);
         let face = face_override.unwrap_or(r.face);
-        let twin_height = twin_height && face_override.is_some() && is_times_twin(&r.face.family) && !face.is_east_asian();
+        let twin_height = twin_height && face_override.is_some() && !face.is_east_asian();
+        // A font that is itself a Times New Roman metric twin keeps its own line, as its letters are Times New Roman's.
+        let script = script && !is_times_twin(&rc.font);
         // The display list reads every run's format (link target, strike kind, underline colour,
         // baseline shift…) from its StyleRun, so runs share one only when their formats are equal.
         // Keyed by a hash of the commonly varying fields (no allocation: this runs for every shaped
@@ -285,16 +299,17 @@ impl<'a> Builder<'a> {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (face.id(), small, twin_height, &rc.font, rc.size.to_bits(), rc.bold, rc.italic, rc.color, rc.highlight, rc.shading).hash(&mut h);
+            (face.id(), small, twin_height, script, &rc.font, rc.size.to_bits(), rc.bold, rc.italic, rc.color, rc.highlight, rc.shading).hash(&mut h);
             (rc.underline_color, rc.strike, rc.double_strike, &rc.link, rc.ins, rc.del, rc.hidden).hash(&mut h);
             h.finish()
         };
         let bucket = self.style_index.entry(key).or_default();
         // Formats that never compare equal (a NaN from a hostile file) get their own styles; a capped
         // scan keeps such a bucket from turning quadratic.
-        for &(i, s, th) in bucket.iter().rev().take(64) {
+        for &(i, s, th, sc) in bucket.iter().rev().take(64) {
             if s == small
                 && th == twin_height
+                && sc == script
                 && let Some(st) = self.styles.get(i as usize)
                 && st.face.id() == face.id()
                 && (Arc::ptr_eq(&st.rc, rc) || *st.rc == **rc)
@@ -309,21 +324,30 @@ impl<'a> Builder<'a> {
         // the height Word gives it.
         let (a, d) = match wordcraft_fonts::word::symbol_line(&rc.font, &r) {
             Some((a, d)) => (a * face.upem, d * face.upem),
-            // A character Times New Roman's metric twin lacks that Times New Roman covers: Word
-            // sets it in Times New Roman, so the line is as tall as the twin's, not the taller
-            // fallback. Characters Times New Roman lacks too, East Asian fallback faces, and the
-            // real Times New Roman keep the fallback face's height.
-            None if twin_height => {
-                let (a, d) = wordcraft_fonts::word::line_metrics(&r.face);
-                let k = face.upem / r.face.upem.max(1.0);
-                (a * k, d * k)
-            }
-            // A font of Windows or Office drawn in another keeps the height of its own lines.
             None => {
                 let missing = wordcraft_fonts::word::Resolved { substituted: r.substituted || !family.eq_ignore_ascii_case(&rc.font), ..r };
-                match wordcraft_fonts::word::missing_line(&rc.font, &missing).filter(|_| face.id() == r.face.id()) {
-                    Some((a, d)) => (a * face.upem, d * face.upem),
-                    None => wordcraft_fonts::word::line_metrics(&face),
+                // Arabic and Hebrew letters of a font that has none keep the line of Word's
+                // Arabic and Hebrew fonts, or Times New Roman's, unless the font is installed and
+                // draws them itself.
+                if script && (missing.substituted || face.id() != r.face.id()) {
+                    let (a, d) = wordcraft_fonts::word::script_line(&rc.font);
+                    (a * face.upem, d * face.upem)
+                } else {
+                    match wordcraft_fonts::word::missing_line(&rc.font, &missing).filter(|_| twin_height || face.id() == r.face.id()) {
+                        // A font of Windows or Office drawn in another keeps the height of its own lines.
+                        Some((a, d)) => (a * face.upem, d * face.upem),
+                        // A character that the font's stand-in lacks and the font itself has (Times New
+                        // Roman's twins have no "₽", Arial's no Arabic): Word sets it in that font, so
+                        // the line is as tall as the stand-in's, not the taller fallback. Characters
+                        // the font lacks too, East Asian fallback faces, and a font that is installed
+                        // keep the fallback face's height.
+                        None if twin_height => {
+                            let (a, d) = wordcraft_fonts::word::line_metrics(&r.face);
+                            let k = face.upem / r.face.upem.max(1.0);
+                            (a * k, d * k)
+                        }
+                        None => wordcraft_fonts::word::line_metrics(&face),
+                    }
                 }
             }
         };
@@ -351,7 +375,7 @@ impl<'a> Builder<'a> {
         // hold in memory, so every format keeps its own style.
         let i = u32::try_from(self.styles.len()).unwrap_or(u32::MAX);
         self.styles.push(st);
-        self.style_index.entry(key).or_default().push((i, small, twin_height));
+        self.style_index.entry(key).or_default().push((i, small, twin_height, script));
         i
     }
 
@@ -568,7 +592,7 @@ impl<'a> Builder<'a> {
             // looked up as a script font ([`lookup_script_family`]): `style` would look its font
             // up as a run font, in Calibri or a core font, which have no Arabic or Hebrew.
             let face = key.face.or(primary_cs.filter(|_| key.complex));
-            let si = self.style(rc, face, small, key.twin_height);
+            let si = self.style_with_script(rc, face, small, key.twin_height, script_piece(&rc.font, text, a, b));
             let Some(st) = self.styles.get(si as usize).cloned() else { continue };
             let upper = rc.caps || small;
             // All Caps and Small Caps draw a letter's full capital, which can be several
@@ -965,6 +989,47 @@ fn width_of_cluster(widths: wordcraft_fonts::word::Widths, chars: impl Iterator<
         width = Some(width.unwrap_or(0.0) + widths.of(c)?);
     }
     width
+}
+
+/// Whether the font `asked` for has `c` itself (or `c` draws nothing) while `primary` stands in for it
+/// here: Word draws `c` in that font then, whatever face draws it here.
+pub(crate) fn asked_covers(asked: &str, primary: FaceRef, c: char) -> bool {
+    use wordcraft_fonts::word::{has_right_to_left, is_arabic_or_hebrew, is_arabic_or_hebrew_font, is_the_font};
+    if is_times_twin(&primary.family) {
+        return !draws_something(c) || times_new_roman_covers(c);
+    }
+    // A font without Arabic or Hebrew letters is drawn with them from a fallback face, as Word does
+    // with its Times New Roman line (see [`script_piece`]).
+    let letters = is_arabic_or_hebrew(c) && draws_something(c);
+    if !has_right_to_left(asked) {
+        // An Arabic or Hebrew font has Latin letters too; the face that stands in for it may have none.
+        let latin = matches!(u32::from(c), 0x20..=0x7E | 0xA0..=0x17F);
+        return letters || (latin && is_arabic_or_hebrew_font(asked) && !is_the_font(asked, &primary.family));
+    }
+    (letters || !draws_something(c)) && !is_the_font(asked, &primary.family)
+}
+
+/// Whether the piece `text[a..b]` of a run is drawn with the line of Arabic or Hebrew letters that the
+/// font `asked` for lacks: a piece with such letters, or one of spaces and zero-width characters next to
+/// them (Word sets those with the letters). Such a piece takes the Arabic or Hebrew font's of Windows
+/// line, else Times New Roman's, not the line of the fallback face that draws the letters. Latin text,
+/// digits and punctuation keep the face they are in.
+fn script_piece(asked: &str, text: &str, a: usize, b: usize) -> bool {
+    use wordcraft_fonts::word::{has_right_to_left, is_arabic_or_hebrew};
+    let letter = |c: char| is_arabic_or_hebrew(c) && draws_something(c);
+    let piece = text.get(a..b).unwrap_or("");
+    let letters = piece.chars().any(letter);
+    // (What is around it is looked at only for a piece that draws nothing.)
+    let neutral = !letters && !piece.is_empty() && piece.chars().all(|c| !draws_something(c));
+    if (!letters && !neutral) || has_right_to_left(asked) {
+        return false;
+    }
+    if letters {
+        return true;
+    }
+    let before = text.get(..a).and_then(|t| t.chars().rev().find(|c| draws_something(*c)));
+    let after = text.get(b..).and_then(|t| t.chars().find(|c| draws_something(*c)));
+    before.is_some_and(letter) || after.is_some_and(letter)
 }
 
 /// Metric twins of Times New Roman (not Times New Roman itself: when the real font is installed

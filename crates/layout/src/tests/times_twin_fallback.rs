@@ -210,6 +210,149 @@ fn a_twin_fallback_keeps_the_twins_line_height() {
     assert!(line_height(&db, "A☐a", "Inter") > line_height(&db, "Aa", "Inter") + 1.0);
 }
 
+/// Source Sans 3 as a font of Arabic letters alone, which the other fonts of the tests lack: each letter
+/// from U+0600 to U+06FF has one of its glyphs. Its lines are higher than those of the other fonts.
+fn add_arabic_letters(db: &wordcraft_fonts::FontDb) {
+    let face = wordcraft_fonts::word::resolve_in(db, "Source Sans 3", false, false).face;
+    assert_eq!(face.family, "Source Sans 3");
+    let mut data = face.data().to_vec();
+    let of = |d: &[u8], o: usize| u32::from_be_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) as usize;
+    let table = |d: &[u8], tag: &[u8; 4]| {
+        let record = (0..usize::from(d[5])).map(|i| 12 + 16 * i).find(|&r| &d[r..r + 4] == tag).unwrap();
+        (of(d, record + 8), of(d, record + 12))
+    };
+    let (name, len) = table(&data, b"name");
+    let wide = |s: &str| s.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+    for (from, to) in [(wide("Source Sans 3"), wide("Arabic Letter")), (b"Source Sans 3".to_vec(), b"Arabic Letter".to_vec())] {
+        for i in name..name + len - from.len() {
+            if data[i..i + from.len()] == from[..] {
+                data[i..i + from.len()].copy_from_slice(&to);
+            }
+        }
+    }
+    // One table of characters (format 12) with one group: U+0600 to U+06FF are the glyphs from 1 on.
+    let (cmap, len) = table(&data, b"cmap");
+    let one: Vec<u8> = [0u16, 1, 3, 10, 0, 12, 12, 0].iter().flat_map(|n| n.to_be_bytes()).collect();
+    let group = [28u32, 0, 1, 0x0600, 0x06FF, 1].iter().flat_map(|n| n.to_be_bytes());
+    let own: Vec<u8> = one.into_iter().chain(group).collect();
+    assert!(own.len() <= len);
+    data[cmap..cmap + own.len()].copy_from_slice(&own);
+    db.add_font(data);
+}
+
+/// Arial, Calibri, Tahoma and others have Arabic and Hebrew letters: where one isn't installed and what
+/// stands in for it has none, a third font draws them, and the line keeps the height that it has in the
+/// font itself, as a line of Latin text does. It had the third font's.
+#[test]
+fn a_line_of_arabic_is_as_high_as_in_the_font_asked_for() {
+    crate::test_fonts();
+    let db = wordcraft_fonts::FontDb::test_fonts();
+    add_arabic_letters(&db);
+    let line = |text: &str, font: &str| script_line(&db, text, font);
+    // Verdana has no Arabic: Word draws them in another font, but keeps Times New Roman's line for
+    // them (Verdana's own line is 1.215 em, Times New Roman's 0.933 + 0.216 = 1.149 em; Word, 2026-12-26).
+    let (verdana, other) = (line("Aa", "Verdana").0, line("سلام", "Verdana"));
+    let times_line = verdana * (0.933 + 0.216) / 1.2153;
+    assert!(other.1 && (other.0 - times_line).abs() < 0.05, "{other:?}, Times New Roman's line {times_line}, Latin text {verdana}");
+    for font in ["Arial", "Calibri", "Tahoma", "Segoe UI", "Courier New", "Times New Roman", "arial;Verdana"] {
+        let latin = line("Aa", font).0;
+        for text in ["سلام", "سَلَام", "Aa سلام", "س\u{200C}لام", "١٢٣"] {
+            let (arabic, drawn) = line(text, font);
+            assert!(drawn, "{font}: {text} is drawn in the font of Arabic letters");
+            assert!((arabic - latin).abs() < 0.01, "{font}: {text} is {arabic} pt high, Latin text {latin} pt");
+        }
+    }
+}
+
+/// The height of the first line of `text` set at 14 pt in `font` (complex script too), and whether
+/// some of its styles draw the letters in the fallback face "Arabic Letter".
+fn script_line(db: &wordcraft_fonts::FontDb, text: &str, font: &str) -> (f32, bool) {
+    let named = Some(font.to_string());
+    let chr = wordcraft_doc::CharProps { font: named.clone(), font_cs: named, size: Some(14.0), size_cs: Some(14.0), ..Default::default() };
+    let p = wordcraft_doc::Paragraph::with_text(text, chr);
+    let (doc, fields) = (Document::new(), FieldCtx::default());
+    let laid = layout_para_in(&p, &test_env(&doc, &fields), db);
+    (laid.lines[0].height, laid.styles.iter().any(|s| s.face.family == "Arabic Letter"))
+}
+
+/// Arabic letters in a font of Windows that isn't installed keep that font's line (Word, 2026-12-26):
+/// Traditional Arabic's is 1.49 em from one line to the next, Verdana's letters take Times New Roman's
+/// 1.149 em. Both are drawn in the same fallback face, so the lines compare as their pitches.
+#[test]
+fn arabic_letters_of_a_font_of_windows_keep_its_own_line() {
+    crate::test_fonts();
+    let db = wordcraft_fonts::FontDb::test_fonts();
+    add_arabic_letters(&db);
+    let (traditional, drawn) = script_line(&db, "سلام", "Traditional Arabic");
+    let (times, _) = script_line(&db, "سلام", "Verdana");
+    assert!(drawn && (traditional / times - 1.49 / 1.149).abs() < 0.01, "{traditional} against {times}");
+    // Hebrew in a Hebrew font of Windows that isn't installed: David's 0.986 em pitch.
+    let (david, _) = script_line(&db, "שלום", "David");
+    assert!((david / times - 0.986 / 1.149).abs() < 0.01, "{david} against {times}");
+    // Latin text in these fonts has the same lines.
+    for (font, line) in [("Traditional Arabic", traditional), ("David", david)] {
+        assert!((script_line(&db, "Aa", font).0 - line).abs() < 0.01, "{font}");
+    }
+}
+
+/// An Arabic or Hebrew font of Windows has Latin letters itself, also where the face that stands in for it has none and a third one
+/// draws them. Of other fonts nothing is known, and Cyrillic isn't in them.
+#[test]
+fn an_arabic_or_hebrew_font_has_latin_letters() {
+    crate::test_fonts();
+    let db = wordcraft_fonts::FontDb::test_fonts();
+    let stands_in = wordcraft_fonts::word::resolve_in(&db, "Source Sans 3", false, false).face;
+    let covers = |asked: &str, c: char| crate::para::asked_covers(asked, stands_in, c);
+    assert!(["David", "Traditional Arabic"].iter().all(|font| covers(font, 'a') && covers(font, 'é') && covers(font, '7') && !covers(font, 'Ж')));
+    assert!(!covers("Verdana", 'a') && !covers("Some Unknown Face", 'a'));
+}
+
+/// A line with Latin text and Arabic letters takes the highest ascent and the deepest descent of its
+/// pieces, each in its own font: Verdana's ascent (1.005 em) and Times New Roman's descent (0.216 em,
+/// deeper than Verdana's 0.210 em), so 1.221 em against Verdana's 1.215 em. European digits keep Verdana's line.
+#[test]
+fn a_line_of_latin_and_arabic_takes_the_highest_ascent_and_the_deepest_descent() {
+    crate::test_fonts();
+    let db = wordcraft_fonts::FontDb::test_fonts();
+    add_arabic_letters(&db);
+    let (latin, _) = script_line(&db, "Aa", "Verdana");
+    let (mixed, drawn) = script_line(&db, "Aa سلام", "Verdana");
+    let expected = (2059.0 + 0.216 * 2048.0) / 2048.0 / (2489.0 / 2048.0);
+    assert!(drawn && (mixed / latin - expected).abs() < 0.001, "{mixed} against Latin text {latin}");
+    let (digits, _) = script_line(&db, "12 سلام", "Verdana");
+    assert!((digits - mixed).abs() < 0.01, "{digits} against {mixed}");
+}
+
+/// Text without Arabic or Hebrew letters keeps the line of its own font, whatever the font: Latin, Greek,
+/// Cyrillic, digits with punctuation, and a space between them (Word, 2026-12-26).
+#[test]
+fn text_without_arabic_or_hebrew_letters_keeps_its_font_line() {
+    crate::test_fonts();
+    let db = wordcraft_fonts::FontDb::test_fonts();
+    add_arabic_letters(&db);
+    for font in ["Verdana", "Garamond", "Some Unknown Face"] {
+        let (latin, _) = script_line(&db, "Aa", font);
+        for text in ["Aa bb", "Γειά σου", "Привет мир", "12, 34.5 (6)"] {
+            let (h, drawn) = script_line(&db, text, font);
+            assert!(!drawn && (h - latin).abs() < 0.01, "{font}: {text:?} is {h}, Latin text {latin}");
+        }
+    }
+}
+
+/// A zero-width non-joiner between Arabic letters of a font without them takes their line, Times New Roman's, not that of the
+/// font (1.215 em in Verdana).
+#[test]
+fn a_zero_width_character_between_arabic_letters_keeps_their_line() {
+    crate::test_fonts();
+    let db = wordcraft_fonts::FontDb::test_fonts();
+    add_arabic_letters(&db);
+    let (latin, _) = script_line(&db, "Aa", "Verdana");
+    for text in ["سلام", "س\u{200C}لام"] {
+        let (line, drawn) = script_line(&db, text, "Verdana");
+        assert!(drawn && (line / latin - 1.149 / 1.2153).abs() < 0.001, "{text}: {line} against Latin text {latin}");
+    }
+}
+
 #[test]
 fn private_db_east_asian_auto_spacing_uses_supplied_db() {
     crate::test_fonts();

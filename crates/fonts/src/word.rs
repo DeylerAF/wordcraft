@@ -370,20 +370,94 @@ const OFFICE_LINES: &[(&str, f64, f64)] = &[
     ("cambria math", 1946.0, 455.0),
 ];
 
+/// Whether the font family `drawn` is the one that `family` asks for, and none that stands in for it.
+pub fn is_the_font(family: &str, drawn: &str) -> bool {
+    asked_for(family).is_some_and(|name| name.eq_ignore_ascii_case(drawn.trim()))
+}
+
+/// The fonts of Windows and Office that have Arabic and Hebrew letters of their own (Microsoft's page
+/// on each font names its scripts). The fonts that stand in for them have none, so a third font draws
+/// those letters where one of these isn't installed.
+const RIGHT_TO_LEFT: [&str; 7] = ["times new roman", "arial", "courier new", "tahoma", "segoe ui", "microsoft sans serif", "calibri"];
+
+/// Whether the font that `family` asks for has Arabic and Hebrew letters itself, by its name.
+pub fn has_right_to_left(family: &str) -> bool {
+    asked_for(family).is_some_and(|name| RIGHT_TO_LEFT.iter().any(|f| f.eq_ignore_ascii_case(name)))
+}
+
 /// The name of the font a run asks for: the first of a list, without the charset an old name ends
 /// in.
 fn asked_for(family: &str) -> Option<&str> {
     family.split(';').map(str::trim).find(|f| !f.is_empty()).map(charset_base_family)
 }
 
-/// The (ascent, descent) in em of a line in a font of [`OFFICE_LINES`] that is drawn in another
-/// one because it isn't installed.
+/// The (ascent, descent) in em of a line in a font of [`OFFICE_LINES`] or [`OFFICE_SCRIPT_LINES`]
+/// that is drawn in another one because it isn't installed.
 pub fn missing_line(family: &str, resolved: &Resolved) -> Option<(f64, f64)> {
     if !resolved.substituted {
         return None;
     }
     let name = asked_for(family)?;
-    OFFICE_LINES.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)).map(|(_, ascent, descent)| (ascent / 2048.0, descent / 2048.0))
+    let latin = OFFICE_LINES.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)).map(|(_, ascent, descent)| (ascent / 2048.0, descent / 2048.0));
+    latin.or_else(|| office_script_line(name))
+}
+
+/// Whether text asked for in the font `family` and drawn in the font `drawn` has lines as high as in the font itself: both
+/// were made to measure alike, or the height of its lines is known here.
+pub fn line_is_known(family: &str, drawn: &str) -> bool {
+    let named = |name: &str, table: &[(&str, f64, f64)]| table.iter().any(|(f, ..)| f.eq_ignore_ascii_case(name));
+    metric_compatible(family, drawn) || asked_for(family).is_some_and(|name| named(name, OFFICE_LINES) || named(name, OFFICE_SCRIPT_LINES))
+}
+
+/// Ascent and line pitch in em of the Arabic and Hebrew fonts of Windows and Office, as Word lays
+/// out their lines, of Latin text too (measured in Word, ±0.01 em). They keep these lines when the
+/// font isn't installed and is drawn in another one.
+const OFFICE_SCRIPT_LINES: &[(&str, f64, f64)] = &[
+    ("traditional arabic", 1.004, 1.49),
+    ("simplified arabic", 1.195, 1.65),
+    ("simplified arabic fixed", 0.817, 1.083),
+    ("arabic typesetting", 0.704, 1.131),
+    ("sakkal majalla", 0.882, 1.390),
+    ("aldhabi", 1.385, 1.741),
+    ("andalus", 1.113, 1.510),
+    ("urdu typesetting", 1.372, 1.698),
+    ("microsoft uighur", 0.693, 0.998),
+    ("david", 0.737, 0.986),
+    ("miriam", 0.757, 0.999),
+    ("miriam fixed", 0.737, 0.988),
+    ("frankruehl", 0.712, 0.924),
+    ("gisha", 0.929, 1.169),
+    ("aharoni", 0.737, 0.982),
+    ("levenim mt", 0.953, 1.313),
+    ("narkisim", 0.739, 0.982),
+    ("rod", 0.740, 0.973),
+];
+
+/// Ascent and descent in em of Times New Roman's line (hhea 1825 + gap 87, 443 per 2048 em).
+const TIMES_NEW_ROMAN_LINE: (f64, f64) = (0.933, 0.216);
+
+/// Whether `c` is an Arabic or Hebrew letter, digit, mark or presentation form (the ranges of the
+/// scripts and of their presentation forms; a character that draws nothing counts too). Word gives
+/// Arabic digits the line of the letters.
+pub fn is_arabic_or_hebrew(c: char) -> bool {
+    matches!(u32::from(c), 0x0591..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// The (ascent, descent) in em of a line of Arabic or Hebrew letters that the font `family` asks for
+/// does not have: the font's own line when it is an Arabic or Hebrew font of Windows, else Times New
+/// Roman's line, which Word uses for them.
+pub fn script_line(family: &str) -> (f64, f64) {
+    asked_for(family).and_then(office_script_line).unwrap_or(TIMES_NEW_ROMAN_LINE)
+}
+
+/// Whether `family` asks for an Arabic or Hebrew font of Windows ([`OFFICE_SCRIPT_LINES`]). They have
+/// Latin letters too.
+pub fn is_arabic_or_hebrew_font(family: &str) -> bool {
+    asked_for(family).and_then(office_script_line).is_some()
+}
+
+fn office_script_line(name: &str) -> Option<(f64, f64)> {
+    OFFICE_SCRIPT_LINES.iter().find(|(f, ..)| f.eq_ignore_ascii_case(name)).map(|(_, ascent, pitch)| (*ascent, pitch - ascent))
 }
 
 /// How wide the letters are in a font of Windows or Office that is drawn in another one because it
@@ -1238,6 +1312,8 @@ mod tests {
             ("Century Gothic", 1.226),
             ("verdana CE", 1.215),
             ("Aptos; Calibri", 1.221),
+            ("David", 0.986),
+            ("Traditional Arabic", 1.49),
         ] {
             let mut r = resolve(family, false, false);
             r.substituted = true;
@@ -1249,6 +1325,17 @@ mod tests {
         let mut r = resolve("Calibri", false, false);
         r.substituted = true;
         assert_eq!(missing_line("Calibri", &r), None);
+    }
+
+    #[test]
+    fn arabic_and_hebrew_letters_take_their_font_of_windows_line_or_times_new_romans() {
+        let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+        assert!(close(script_line("Traditional Arabic"), (1.004, 1.49 - 1.004)));
+        assert!(close(script_line("david"), (0.737, 0.986 - 0.737)));
+        assert!(close(script_line("Verdana"), (0.933, 0.216)));
+        assert!(close(script_line("Some Unknown Face"), (0.933, 0.216)));
+        assert!(is_arabic_or_hebrew('ש') && is_arabic_or_hebrew('\u{064B}') && is_arabic_or_hebrew('\u{FDFA}'));
+        assert!(!is_arabic_or_hebrew('a') && is_arabic_or_hebrew('\u{0663}') && !is_arabic_or_hebrew('Ж'));
     }
 
     #[test]
