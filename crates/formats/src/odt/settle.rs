@@ -27,7 +27,7 @@ use craft_xml::{Canonical, Event, Options};
 use super::bands::{Bands, Pictures, SIDES};
 use super::frames::Frames;
 use super::lists::{Counting, DIGIT, Item, LEVELS, Level, Levels, digit_of, followed_as};
-use super::looks::{MARK, NO_LINES, Says, Start, scale_double_lines};
+use super::looks::{MARK, NO_LINES, Says, Start, letters_mark, scale_double_lines, stop_of};
 use super::part::{Attrs, Part, named_as_today, named_as_usual, names_what_is_put_in, rebuilt, usual_prefixes};
 use super::places::Places;
 
@@ -276,17 +276,19 @@ impl Para {
     /// Has an automatic style say what it gets from, or takes from, the named one it comes from in
     /// what the shared reader keeps of it.
     fn over_named(&self, known: &Known, part: &mut Part) {
-        let Some(named) = self.parent.as_deref() else { return };
-        let (mut put, mut children) = known.passed_down(named, &self.says);
+        let named = self.parent.as_deref().unwrap_or_default();
+        let (mut put, mut children, mut marks) = known.passed_down(named, &self.says);
         if self.says.lines == Some(false) && known.inherited(named, |p| p.says.lines) == Some(true) {
             put.push(("fo:padding".to_string(), NO_LINES.to_string()));
         }
         let stays = self.says.start.is_some_and(|start| start != Start::Page);
         if stays && known.inherited(named, |p| p.says.start) == Some(Start::Page) {
-            let mark = format!("<style:tab-stop style:position=\"{MARK}pt\"/>");
+            marks.push_str(&format!("<style:tab-stop style:position=\"{MARK}pt\"/>"));
+        }
+        if !marks.is_empty() {
             match &self.says.stops {
-                Some(stops) => part.add_child(stops, "style:tab-stops", &mark),
-                None => children.push_str(&format!("<style:tab-stops>{mark}</style:tab-stops>")),
+                Some(stops) => part.add_child(stops, "style:tab-stops", &marks),
+                None => children.push_str(&format!("<style:tab-stops>{marks}</style:tab-stops>")),
             }
         }
         match &self.props {
@@ -334,11 +336,16 @@ impl Known {
     }
 
     /// What the named style `named` says that a paragraph of it has to say itself, unless `own`
-    /// does: attributes and children of its paragraph properties.
-    fn passed_down(&self, named: &str, own: &Says) -> (Vec<(String, String)>, String) {
+    /// does: attributes and children of its paragraph properties, and the tab stops that mark how
+    /// many letters the drop cap has of either.
+    fn passed_down(&self, named: &str, own: &Says) -> (Vec<(String, String)>, String, String) {
+        let marks = |(cap, letters): &(String, u8)| {
+            let marks = letters_mark(*letters).filter(|_| !cap.is_empty());
+            marks.iter().flatten().filter_map(stop_of).collect::<String>()
+        };
         let mut put = Vec::new();
         if !self.passes_down {
-            return (put, String::new());
+            return (put, String::new(), own.drop_cap.as_ref().map(marks).unwrap_or_default());
         }
         if own.start.is_none() && self.inherited(named, |p| p.says.start) == Some(Start::Column) {
             put.push(("fo:break-before".to_string(), "column".to_string()));
@@ -346,8 +353,9 @@ impl Known {
         if own.page_after.is_none() && self.inherited(named, |p| p.says.page_after) == Some(true) {
             put.push(("fo:break-after".to_string(), "page".to_string()));
         }
-        let drop_cap = if own.drop_cap.is_none() { self.inherited(named, |p| p.says.drop_cap.clone()) } else { None };
-        (put, drop_cap.unwrap_or_default())
+        let of_style = if own.drop_cap.is_none() { self.inherited(named, |p| p.says.drop_cap.clone()) } else { None };
+        let marks = own.drop_cap.as_ref().or(of_style.as_ref()).map(marks).unwrap_or_default();
+        (put, of_style.unwrap_or_default().0, marks)
     }
 
     pub(super) fn para(&self, style: Option<&str>) -> Option<&Para> {
@@ -438,7 +446,7 @@ impl Known {
         }
         if moved {
             let from = if self.tabs_from_margin { 0.0 } else { place.margin + left };
-            put.stops = format!("<style:tab-stop style:position=\"{:.2}pt\"/>", text + left - from);
+            put.stops.push_str(&format!("<style:tab-stop style:position=\"{:.2}pt\"/>", text + left - from));
         }
     }
 }
@@ -693,7 +701,7 @@ impl Reading {
         let style = attrs.get("text:style-name").unwrap_or("Standard");
         let mut put = Put::default();
         if known.para(Some(style)).is_some_and(|p| !p.automatic) {
-            (put.attrs, put.children) = known.passed_down(style, &Says::default());
+            (put.attrs, put.children, put.stops) = known.passed_down(style, &Says::default());
         }
         if let Some(item) = &item {
             known.placed(item, style, &mut put);

@@ -57,5 +57,5 @@ pub fn import_on_with_lines(text: &str, page: &SectionProps) -> Result<(Document
 }
 
 pub fn export(doc: &Document) -> Result<String, String> {
-    Ok(craft_markdown::export(&to_shared(doc)?))
+    Ok(craft_markdown::export(&to_shared(&doc.with_letters_in_text())?))
 }

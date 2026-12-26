@@ -1,17 +1,12 @@
 //! The paragraphs, as they end.
 
-use std::sync::Arc;
-
 use wordcraft_doc::para::Run;
-use wordcraft_doc::props::{LineSpacing, NumChange, ParaProps, PropChange};
+use wordcraft_doc::props::{NumChange, ParaProps, PropChange};
 use wordcraft_doc::{Block, InlineObject, Paragraph, RevisionKind};
 
 use super::Reader;
 use super::state::{Open, ParaState};
 use super::styles::list_over;
-
-/// Most letters of the large ones at the beginning of a paragraph, in bytes.
-const MAX_LETTER: usize = 16;
 
 impl Reader {
     /// Ends the paragraph being read, and puts it where it goes.
@@ -30,56 +25,7 @@ impl Reader {
         self.mark = None;
         self.closed = None;
         self.after_shape = false;
-        let paragraph = match self.join_letter(paragraph, depth) {
-            Some(paragraph) => paragraph,
-            None => return,
-        };
         self.place(Block::Para(paragraph), depth);
-    }
-
-    /// Holds a paragraph that is the large first letter of the one that comes, and gives that one
-    /// with it.
-    fn join_letter(&mut self, mut paragraph: Paragraph, depth: usize) -> Option<Paragraph> {
-        match self.story.letter.take() {
-            None if paragraph.props.drop_cap.is_some() && !paragraph.text.is_empty() && paragraph.text.len() <= MAX_LETTER => {
-                self.story.letter = Some(Box::new(paragraph));
-                return None;
-            }
-            Some(letter) if paragraph.props.drop_cap.is_none() => {
-                let base = self.style_look(&paragraph.props.style);
-                let font = letter.runs.first().and_then(|run| run.props.font.clone()).filter(|font| *font != base.1.font);
-                let props = ParaProps {
-                    drop_cap: letter.props.drop_cap,
-                    drop_cap_margin: letter.props.drop_cap_margin,
-                    drop_cap_distance: letter.props.frame.as_ref().map(|frame| frame.h_space).filter(|space| *space > 0.0),
-                    drop_cap_font: font,
-                    ..std::mem::take(&mut paragraph.props)
-                };
-                let line = letter.props.line_spacing;
-                // The frame's letters are all of its text, whatever size they say.
-                let letters = letter.text.chars().count();
-                let mut whole = *letter;
-                // Letters in a font that is not the one of the first keep it.
-                let of_first = whole.runs.first().and_then(|run| run.props.font.clone());
-                for run in whole.runs.iter_mut().filter(|run| run.props.font == of_first) {
-                    run.props.font = None;
-                }
-                whole.append(paragraph);
-                whole.props = props;
-                whole.settle_drop_cap_of(letters);
-                if let (Some(own), Some(LineSpacing::Exactly(height))) = (&mut whole.props.drop_cap_letter, line) {
-                    own.line = height;
-                }
-                return Some(whole);
-            }
-            // two in a row: the first is a paragraph of its own
-            Some(letter) => {
-                self.place(Block::Para(*letter), depth);
-                return self.join_letter(paragraph, depth);
-            }
-            None => {}
-        }
-        Some(paragraph)
     }
 
     /// A place with a name, where it begins or where it ends.
@@ -87,13 +33,6 @@ impl Reader {
         if !name.is_empty() {
             let (name, look) = (name.to_string(), self.look());
             self.put(if start { InlineObject::BookmarkStart { name } } else { InlineObject::BookmarkEnd { name } }, &look);
-        }
-    }
-
-    /// Lets go of a large first letter that no paragraph came after.
-    pub(super) fn end_letter(&mut self) {
-        if let Some(letter) = self.story.letter.take() {
-            self.story.blocks.push(Arc::new(Block::Para(*letter)));
         }
     }
 

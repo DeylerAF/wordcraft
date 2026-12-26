@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use wordcraft_doc::props::{
-    Align, Border, BorderStyle, Borders, CharProps, Highlight, LineSpacing, ParaProps, Rgb, TabAlign, TabLeader, TabStop, TextAlignment, TextColor,
-    TextFrame, Underline, VertAlign,
+    Align, Border, BorderStyle, Borders, CharProps, FrameCap, Highlight, LineSpacing, ParaProps, Rgb, TabAlign, TabLeader, TabStop, TextAlignment,
+    TextColor, TextFrame, Underline, VertAlign,
 };
 
 use super::Reader;
@@ -345,27 +345,43 @@ impl Reader {
         true
     }
 
-    /// The frame around a paragraph, and the large letter that is in one.
+    /// The frame around a paragraph, that of a drop cap too.
     fn frame_word(&mut self, w: &str, n: i32) -> bool {
         // the words the match below sets a frame with; a word that starts like one of them but is
         // not in the list (\absnoovrlp, \posrelh) must not make a frame, so the list comes first.
         // Keep it in step with the match.
         const FRAME_WORDS: &[&str] = &[
-            "absw", "absh", "abslock", "phmrg", "phpg", "phcol", "pvmrg", "pvpg", "pvpara", "posx", "posnegx", "posy", "posnegy", "posxl", "posxc",
-            "posxr", "posxi", "posxo", "posyt", "posyc", "posyb", "posyil", "posyin", "posyout", "dfrmtxt", "dfrmtxtx", "dfrmtxty",
+            "absw",
+            "absh",
+            "abslock",
+            "phmrg",
+            "phpg",
+            "phcol",
+            "pvmrg",
+            "pvpg",
+            "pvpara",
+            "posx",
+            "posnegx",
+            "posy",
+            "posnegy",
+            "posxl",
+            "posxc",
+            "posxr",
+            "posxi",
+            "posxo",
+            "posyt",
+            "posyc",
+            "posyb",
+            "posyil",
+            "posyin",
+            "posyout",
+            "dfrmtxt",
+            "dfrmtxtx",
+            "dfrmtxty",
+            "dropcapli",
+            "dropcapt",
         ];
         let at = points(n);
-        match w {
-            "dropcapli" => {
-                self.par().drop_cap = u8::try_from(n).ok().filter(|n| (1..=10).contains(n));
-                return true;
-            }
-            "dropcapt" => {
-                self.par().drop_cap_margin = (n == 2).then_some(true);
-                return true;
-            }
-            _ => {}
-        }
         // Word writes a wrap word on every paragraph, framed or not, so it makes no frame by
         // itself: it is kept until a frame word makes one, and a frame is what its wrap is.
         let wrap = match w {
@@ -388,9 +404,10 @@ impl Reader {
             return false;
         }
         let wrap = self.st.par.frame_wrap.unwrap_or("around");
+        // RTF's own defaults: the column for the frame's x and the paragraph's margin for its y, where a file says nothing.
         let frame = self.par().frame.get_or_insert_with(|| TextFrame {
             h_anchor: "text".into(),
-            v_anchor: "text".into(),
+            v_anchor: "margin".into(),
             wrap: wrap.into(),
             ..TextFrame::default()
         });
@@ -420,6 +437,12 @@ impl Reader {
             "dfrmtxt" => (frame.h_space, frame.v_space) = (at.max(0.0), at.max(0.0)),
             "dfrmtxtx" => frame.h_space = at.max(0.0),
             "dfrmtxty" => frame.v_space = at.max(0.0),
+            // The drop cap says how many lines it has and whether it is in the margin, in either order.
+            "dropcapli" => match u8::try_from(n).ok().filter(|n| (1..=10).contains(n)) {
+                Some(lines) => frame.cap = Some(FrameCap { lines, margin: frame.cap.is_some_and(|cap| cap.margin) }),
+                None => frame.cap = None,
+            },
+            "dropcapt" => frame.cap = Some(FrameCap { lines: frame.cap.map_or(3, |cap| cap.lines), margin: n == 2 }),
             _ => return false,
         }
         true

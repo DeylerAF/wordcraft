@@ -260,7 +260,7 @@ impl Paragraph {
     }
 
     /// Number of objects in `text[..off]`.
-    fn objects_before(&self, off: usize) -> usize {
+    pub(crate) fn objects_before(&self, off: usize) -> usize {
         self.text.get(..off).map(|t| t.chars().inspect(|_| crate::work::steps(1)).filter(|c| *c == OBJ).count()).unwrap_or(0)
     }
 

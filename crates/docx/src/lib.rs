@@ -73,7 +73,7 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
         let importer = opts.chunks?;
         let chunk = AltChunk { content_type: shared_chunk.content_type, part: shared_chunk.part, bytes: shared_chunk.bytes };
         let doc = importer(&chunk)?;
-        match model_bridge::to_shared_marked(&doc, &|look| looks::keep(&keeps, looks::Kept::Look(look)), &|_| Vec::new()) {
+        match model_bridge::to_shared_marked(&doc, &|look| looks::keep(&keeps, looks::Kept::Look(look))) {
             Ok(shared) => Some(shared),
             Err(e) => {
                 log::warn!("docx: dropping alt chunk {}: {e}", chunk.part);
@@ -106,12 +106,12 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
 }
 
 /// `text`, some markup, with what the shared reader doesn't know in terms it does: the presets of
-/// shapes ([`presets::mark`]), the looks of pictures ([`looks::mark`]) and the letters of drop caps
-/// ([`drop_caps::mark_letters`]). `None` when it has none.
+/// shapes ([`presets::mark`]), the looks of pictures ([`looks::mark`]) and drop caps
+/// ([`drop_caps::mark`]). `None` when it has none.
 fn marked(text: &str, keeps: &looks::Keeps) -> Option<String> {
     let presets = presets::mark(text);
     let looks = looks::mark(presets.as_deref().unwrap_or(text), keeps).or(presets);
-    drop_caps::mark_letters(looks.as_deref().unwrap_or(text)).or(looks)
+    drop_caps::mark(looks.as_deref().unwrap_or(text)).or(looks)
 }
 
 /// Read a Word XML file (`.xml`).
@@ -128,62 +128,54 @@ pub fn read_xml(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocxError> {
     Ok(doc)
 }
 
-/// What a document has that the shared model doesn't: the looks of its pictures by their numbers, and
-/// its drop caps in the order of the characters that stand for them.
-struct Marked {
-    looks: Vec<Arc<PictureLook>>,
-    caps: Vec<drop_caps::DropCap>,
-}
-
-/// `doc` for the shared writer, with a number where each picture has a look and a character where
-/// each drop cap is, and what they stand for.
-fn numbered(doc: &wordcraft_doc::Document) -> Result<(craft_wordmodel::Document, Marked), DocxError> {
-    let (looks, caps) = (RefCell::new(Vec::new()), drop_caps::DropCaps::default());
+/// `doc` for the shared writer, with a number where each picture has a look, and the looks by their numbers.
+fn numbered(doc: &wordcraft_doc::Document) -> Result<(craft_wordmodel::Document, Vec<Arc<PictureLook>>), DocxError> {
+    let looks = RefCell::new(Vec::new());
     let number = |look| {
         let mut looks = looks.borrow_mut();
         looks.push(look);
         u32::try_from(looks.len()).ok()
     };
-    let shared = model_bridge::to_shared_marked(doc, &number, &|p| caps.put(doc, p))?;
-    Ok((shared, Marked { looks: looks.take(), caps: caps.take() }))
+    let shared = model_bridge::to_shared_marked(doc, &number)?;
+    Ok((shared, looks.take()))
 }
 
 /// Write a document as `.docx`.
 pub fn write(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
-    let (shared, marked) = numbered(doc)?;
-    craft_docx::write(&shared).map(|bytes| finished(bytes, doc, &marked))
+    let (shared, looks) = numbered(doc)?;
+    craft_docx::write(&shared).map(|bytes| finished(bytes, doc, &looks))
 }
 
 /// Write a document with a specific package flavor.
 pub fn write_as(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
-    let (shared, marked) = numbered(doc)?;
-    craft_docx::write_as(&shared, flavor).map(|bytes| finished(bytes, doc, &marked))
+    let (shared, looks) = numbered(doc)?;
+    craft_docx::write_as(&shared, flavor).map(|bytes| finished(bytes, doc, &looks))
 }
 
 /// Write a Word package with the already-confirmed loss of radio interactivity.
 pub fn write_as_flattening_radios(doc: &wordcraft_doc::Document, flavor: Flavor) -> Result<Vec<u8>, DocxError> {
-    let (shared, marked) = numbered(doc)?;
+    let (shared, looks) = numbered(doc)?;
     let options = craft_docx::WriteOptions { flatten_radio_controls: true, ..Default::default() };
-    craft_docx::write_as_with_options(&shared, flavor, options).map(|bytes| finished(bytes, doc, &marked))
+    craft_docx::write_as_with_options(&shared, flavor, options).map(|bytes| finished(bytes, doc, &looks))
 }
 
 /// A package the shared writer wrote of `doc` with what that writer doesn't know: its drop caps, the
 /// names of its preset shapes, the looks and the vector sources of its pictures, the looks and the
 /// workbooks of its charts, the points of its diagrams, the theme's format scheme and the flags of its
 /// styles.
-fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document, marked: &Marked) -> Vec<u8> {
-    let bytes = drop_caps::restore_package(looks::restore_package(presets::restore_package(bytes), &marked.looks), &marked.caps);
+fn finished(bytes: Vec<u8>, doc: &wordcraft_doc::Document, looks: &[Arc<PictureLook>]) -> Vec<u8> {
+    let bytes = drop_caps::restore_package(looks::restore_package(presets::restore_package(bytes), looks));
     diagrams::write(charts::write(vectors::write(scheme::restore_package(bytes, doc), &doc.media)))
 }
 
 /// Write a document as a Flat OPC XML file.
 pub fn write_flat(doc: &wordcraft_doc::Document) -> Result<Vec<u8>, DocxError> {
-    let (shared, marked) = numbered(doc)?;
+    let (shared, looks) = numbered(doc)?;
     let bytes = craft_docx::write_flat(&shared)?;
     let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(bytes) };
     let text = presets::restore(text).unwrap_or_else(|| text.to_string());
-    let text = looks::restore(&text, &marked.looks).unwrap_or(text);
-    let text = drop_caps::restore(&text, &marked.caps).unwrap_or(text);
+    let text = looks::restore(&text, &looks).unwrap_or(text);
+    let text = drop_caps::restore(&text).unwrap_or(text);
     let text = scheme::patch_markup(&text, doc).unwrap_or(text);
     Ok(text.into_bytes())
 }

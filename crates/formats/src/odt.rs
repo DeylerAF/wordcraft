@@ -51,6 +51,7 @@ fn from_shared(shared: craft_wordmodel::Document, settled: &settle::Settled, pac
         table.props.cell_margins.get_or_insert([0.0; 4]);
         settled.places.read(table);
     });
+    looks::unmark(&mut doc);
     if let Some(root) = &root {
         looks::read(&mut doc, root);
     }
@@ -358,11 +359,13 @@ fn ptab_stop(align: PTabAlign, base: PTabBase, leader: TabLeader, width: f32, in
 }
 
 pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
+    let doc = &*doc.with_letters_in_text();
     let (shared, places) = odf_model(doc)?;
     craft_odf::text::export(&shared).map(|bytes| sources::write(looks::write(bytes, doc, &places), doc))
 }
 
 pub fn export_template(doc: &Document) -> Result<Vec<u8>, String> {
+    let doc = &*doc.with_letters_in_text();
     let (shared, places) = odf_model(doc)?;
     craft_odf::text::export_template(&shared).map(|bytes| sources::write(looks::write(bytes, doc, &places), doc))
 }

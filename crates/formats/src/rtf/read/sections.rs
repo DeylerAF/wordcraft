@@ -102,7 +102,6 @@ impl Reader {
         if !self.asides.is_empty() || !self.story.tables.is_empty() || self.sections + 1 >= MAX_SECTIONS {
             return;
         }
-        self.end_letter();
         let props = Box::new(self.section.done());
         if !matches!(self.story.blocks.last().map(|block| &**block), Some(Block::Para(_))) {
             self.story.blocks.push(Arc::new(Block::Para(Paragraph::new())));

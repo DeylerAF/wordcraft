@@ -1656,3 +1656,23 @@ fn odt_export_gives_header_positional_tabs_a_stop() {
     let tabs = first_tabs(&header.blocks);
     assert!(tabs.iter().any(|t| (t.pos - width).abs() < 1.0 && t.align == wordcraft_doc::props::TabAlign::Right), "{tabs:?}");
 }
+
+/// The letters of a drop cap that stay in a frame of their own begin the word in a file that has no frames: they were a paragraph
+/// of their own there, and the word in two.
+#[test]
+fn letters_in_a_frame_begin_their_word_in_a_file_without_frames() {
+    use wordcraft_doc::props::{FrameCap, TextFrame};
+    for size in [None, Some(57.5)] {
+        let mut letters = Paragraph::with_text("O", CharProps { size, ..Default::default() });
+        letters.props.frame = Some(TextFrame::of_drop_cap(FrameCap { lines: 3, margin: false }, 0.0));
+        let mut d = Document::new();
+        d.body = [letters, Paragraph::with_text("nce upon a time", CharProps::default())].map(para_block).to_vec();
+        assert!(String::from_utf8(export("tex", &d).unwrap().unwrap()).unwrap().contains("nce upon a time"));
+        for ext in ["txt", "md", "html", "odt", "ott", "fodt"] {
+            let bytes = export(ext, &d).unwrap().unwrap();
+            let back = import(ext, &bytes).unwrap().unwrap();
+            let text: Vec<_> = back.body.iter().filter_map(|b| b.as_para()).map(|p| p.text.trim()).filter(|t| !t.is_empty()).collect();
+            assert_eq!(text, ["Once upon a time"], "{ext}, {size:?}");
+        }
+    }
+}

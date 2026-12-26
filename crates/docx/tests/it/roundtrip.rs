@@ -225,6 +225,7 @@ fn every_para_prop_round_trips() {
             anchor_lock: Some(true),
             h_space: 9.0,
             v_space: 0.0,
+            cap: Some(wordcraft_doc::props::FrameCap { lines: 4, margin: true }),
         }),
         kinsoku: Some(false),
         word_wrap: Some(false),

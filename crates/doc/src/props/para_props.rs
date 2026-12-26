@@ -376,6 +376,15 @@ pub struct OtherLetters {
     pub raise: f32,
 }
 
+/// The drop cap that a frame holds in a file ([`TextFrame::cap`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameCap {
+    /// How many lines it is as high as.
+    pub lines: u8,
+    /// Whether it stands in the margin, and not in the text.
+    pub margin: bool,
+}
+
 /// A text frame's placement (`w:framePr`, ECMA-376 §17.3.1.11), in points. Offsets apply when
 /// the matching alignment is unset; anchors and the wrap keep OOXML's names.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -404,6 +413,18 @@ pub struct TextFrame {
     /// Distance from the text left and right, and above and below.
     pub h_space: f32,
     pub v_space: f32,
+    /// The drop cap it is in a file, where it isn't one here: no text comes after it that it could begin, or there is more in
+    /// it than letters ([`Document::join_drop_caps`](crate::Document::join_drop_caps)).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cap: Option<FrameCap>,
+}
+
+impl TextFrame {
+    /// The frame that the letters of a drop cap are in, `distance` points from the text beside them.
+    pub fn of_drop_cap(cap: FrameCap, distance: f32) -> TextFrame {
+        let text = || String::from("text");
+        TextFrame { h_anchor: text(), v_anchor: text(), wrap: "around".into(), h_space: distance, cap: Some(cap), ..TextFrame::default() }
+    }
 }
 
 /// Paragraph formatting. `None` = inherit.

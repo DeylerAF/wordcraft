@@ -297,8 +297,6 @@ pub(super) struct Story {
     pub(super) paragraphs: u64,
     /// The words that end a paragraph were the last ones.
     pub(super) just_ended: bool,
-    /// The large first letter of the paragraph that comes.
-    pub(super) letter: Option<Box<wordcraft_doc::Paragraph>>,
 }
 
 /// Which header or footer: one of the footers, and of which pages.

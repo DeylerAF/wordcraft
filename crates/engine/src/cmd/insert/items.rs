@@ -6,7 +6,7 @@ use super::{
 };
 use std::collections::BTreeSet;
 use wordcraft_doc::Path;
-use wordcraft_doc::props::{DropCapLetter, OtherLetters};
+use wordcraft_doc::props::{DropCapLetter, OtherLetters, ParaProps};
 use wordcraft_layout::Placed;
 
 fn story_has_page_field(doc: &wordcraft_doc::Document, story: StoryRef, except: Option<usize>) -> bool {
@@ -566,15 +566,25 @@ pub(super) fn cover_page(s: &mut Session, v: &Value) -> CmdResult {
 pub(super) fn drop_cap_off(s: &Session) -> Option<&'static str> {
     let why = drop_cap_selection_off(s)?;
     let story = s.sel.focus.story;
-    let has_cap = crate::cmd::selected_paths(s).iter().any(|path| s.doc.para(story, path).is_some_and(|p| p.props.drop_cap.is_some()));
+    let has_cap = |p: &Paragraph| p.props.drop_cap.is_some() || in_drop_cap_frame(&p.props);
+    let has_cap = crate::cmd::selected_paths(s).iter().any(|path| s.doc.para(story, path).is_some_and(has_cap));
     (!has_cap).then_some(why)
 }
 
-fn drop_cap_first_letter(first: Option<char>) -> Option<&'static str> {
+/// Whether a paragraph is the letters of a drop cap that a file has in a frame of their own, for they
+/// can't be put to the text behind them.
+fn in_drop_cap_frame(p: &ParaProps) -> bool {
+    p.frame.as_ref().is_some_and(|frame| frame.cap.is_some())
+}
+
+/// Why a paragraph can have no drop cap.
+fn drop_cap_first_letter(p: Option<&Paragraph>) -> Option<&'static str> {
+    let first = p.and_then(|p| p.text.chars().find(|c| *c != wordcraft_doc::para::OBJ).or_else(|| p.text.chars().next()));
     match first {
         None => Some("the paragraph is empty"),
         Some(c) if c.is_whitespace() => Some("the paragraph starts with a space"),
-        Some(_) => None,
+        _ if p.is_some_and(|p| in_drop_cap_frame(&p.props)) => Some("the paragraph is a drop cap in a frame of its own"),
+        _ => p.is_none_or(|p| !p.begins_with_letter()).then_some("the paragraph doesn't start with a letter"),
     }
 }
 
@@ -585,8 +595,7 @@ fn drop_cap_selection_off(s: &Session) -> Option<&'static str> {
         if path.cell().is_some() {
             return Some("drop caps can't go in a table");
         }
-        let first = s.doc.para(story, &path).and_then(|p| p.text.chars().next());
-        if let Some(why) = drop_cap_first_letter(first) {
+        if let Some(why) = drop_cap_first_letter(s.doc.para(story, &path)) {
             return Some(why);
         }
     }
@@ -614,6 +623,10 @@ pub(super) fn drop_cap(s: &mut Session, v: &Value) -> CmdResult {
     let (distance_given, font_given) = (p::f32(v, "distance").is_some(), v.get("font").is_some());
     let styles = s.doc.styles.clone();
     crate::cmd::para::fmt(s, &|p| {
+        if none && in_drop_cap_frame(p) {
+            // Its letters stay a paragraph as large as they are.
+            (p.frame, p.line_spacing) = (None, None);
+        }
         if keep {
             let cap = styles.resolve_para(p);
             let (inherited, _) = styles.para_style_props(p.style.as_deref().unwrap_or("Normal"));
@@ -649,7 +662,9 @@ pub(super) fn drop_cap(s: &mut Session, v: &Value) -> CmdResult {
 pub(crate) fn with_drop_caps(s: &mut Session, copy: Option<wordcraft_doc::Document>) -> Option<wordcraft_doc::Document> {
     let stories = std::iter::once(StoryRef::Body).chain(s.doc.parts.keys().map(|id| StoryRef::Part(*id)));
     let paths = stories.flat_map(|story| s.doc.para_paths(story).into_iter().map(move |path| (story, path)));
-    let with_cap = |(story, path): &(StoryRef, Path)| s.doc.para(*story, path).is_some_and(|p| p.props.drop_cap.is_some_and(|lines| lines > 0));
+    let of_styles = s.doc.styles.styles.iter().any(|style| style.para.drop_cap.is_some_and(|lines| lines > 0));
+    let lines = |p: &ParaProps| if of_styles { s.doc.styles.resolve_para(p).drop_cap } else { p.drop_cap.unwrap_or(0) };
+    let with_cap = |(story, path): &(StoryRef, Path)| s.doc.para(*story, path).is_some_and(|p| lines(&p.props) > 0);
     let places: Vec<(StoryRef, Path)> = paths.filter(with_cap).collect();
     if places.is_empty() {
         return copy;
@@ -664,8 +679,10 @@ pub(crate) fn with_drop_caps(s: &mut Session, copy: Option<wordcraft_doc::Docume
             _ => None,
         });
         let Some((size, line, raise)) = shown.and_then(|para| para.drop_cap_in_file()) else { continue };
-        // What the file said stays while the letters still stand there.
-        let raise = own.as_ref().filter(|own| own.size > 0.0 && (own.raise - raise).abs() < 1.0).map_or(raise, |own| own.raise);
+        // What the file said stays while the letters still stand there, beside lines that are as high.
+        let still = |is: f32, was: f32| if (is - was).abs() < 1.0 { was } else { is };
+        let line = own.as_ref().filter(|own| own.line > 0.0).map_or(line, |own| still(line, own.line));
+        let raise = own.as_ref().filter(|own| own.size > 0.0).map_or(raise, |own| still(raise, own.raise));
         let mut told = DropCapLetter { letters: 1, size, line, raise, others: Vec::new() };
         if let Some(own) = &own {
             // The others stand where they do beside the largest ones.
@@ -694,6 +711,9 @@ pub struct DropCapState {
     pub font: Option<String>,
     /// The font of the paragraph's first character.
     pub text_font: String,
+    /// Whether the letters are in a frame of their own, for they can't be put to the text behind
+    /// them: such a drop cap can only be taken away.
+    pub in_frame: bool,
 }
 
 pub fn drop_cap_state(s: &Session) -> DropCapState {
@@ -702,6 +722,10 @@ pub fn drop_cap_state(s: &Session) -> DropCapState {
     let rp = s.doc.styles.resolve_para(&props);
     let first = para.map(|p| p.props_at(0).clone()).unwrap_or_default();
     let text_font = s.doc.styles.resolve_char_in(props.style.as_deref(), None, &first).font;
+    if let Some((frame, cap)) = props.frame.as_ref().and_then(|frame| Some((frame, frame.cap?))) {
+        let position = if cap.margin { "margin" } else { "dropped" };
+        return DropCapState { position, lines: cap.lines, distance: frame.h_space.max(0.0), font: None, text_font, in_frame: true };
+    }
     DropCapState {
         position: match (rp.drop_cap, rp.drop_cap_margin) {
             (0, _) => "none",
@@ -712,6 +736,7 @@ pub fn drop_cap_state(s: &Session) -> DropCapState {
         distance: if rp.drop_cap == 0 { 0.0 } else { rp.drop_cap_distance },
         font: rp.drop_cap_font.filter(|_| rp.drop_cap > 0),
         text_font,
+        in_frame: false,
     }
 }
 

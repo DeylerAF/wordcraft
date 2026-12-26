@@ -985,3 +985,124 @@ fn a_saved_drop_cap_keeps_the_letters_that_are_smaller() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What a file says of the letters stays as it is when nothing moved them: the height of their line too.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_drop_cap_that_was_not_touched_is_saved_as_the_file_had_it() {
+    use wordcraft_doc::props::{FrameCap, LineSpacing, ParaProps, TextFrame};
+
+    let mut doc = wordcraft_doc::Document::from_text(&"nce upon a time there was a letter as high as three lines. ".repeat(8));
+    let look = CharProps { size: Some(57.5), position: Some(-3.5), ..Default::default() };
+    let mut letter = Paragraph::with_text("O", look);
+    let frame = Some(TextFrame::of_drop_cap(FrameCap { lines: 3, margin: false }, 0.0));
+    // (Four tenths of a point lower than the lines beside it are here.)
+    let line = {
+        let mut s = Session::new(doc.clone());
+        s.run("insert.dropCap", &json!({"lines": 3})).unwrap();
+        let l = s.layout();
+        let found =
+            l.pages[0].items.iter().find_map(|i| if let crate::layout::Placed::Lines { para, .. } = i { para.drop_cap_in_file() } else { None });
+        found.unwrap().1 - 0.4
+    };
+    letter.props = ParaProps { frame, line_spacing: Some(LineSpacing::Exactly(line)), space_after: Some(0.0), ..Default::default() };
+    doc.body.insert(0, para_block(letter));
+    doc.join_drop_caps();
+    let mut s = Session::new(doc);
+    let own = s.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.clone().unwrap();
+    assert_eq!((own.size, own.line), (57.5, line));
+    let dir = std::env::temp_dir().join(format!("wordcraft-drop-cap-line-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["x.docx", "x.rtf"] {
+        let path = dir.join(name);
+        s.run("file.save", &json!({"path": path.to_string_lossy(), "copy": true})).unwrap();
+        let back = crate::io::open_path(&path).unwrap();
+        let is = back.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.clone().unwrap();
+        assert!(is.size == own.size && (is.line - own.line).abs() <= 0.05, "{name}: {is:?} {own:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A drop cap is one of letters: the marks before them are in the way of nothing, and there is none
+/// where the paragraph begins with something else.
+#[test]
+fn a_drop_cap_is_given_to_letters() {
+    use wordcraft_doc::ContentControl;
+
+    let begins_with = |objects: Vec<InlineObject>, behind: Option<InlineObject>| {
+        let mut s = Session::new(wordcraft_doc::Document::from_text(&"Once upon a time there was a letter. ".repeat(8)));
+        let p = s.doc.para_mut(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap();
+        if let Some(object) = behind {
+            p.insert_object(4, object, &CharProps::default()).unwrap();
+        }
+        for object in objects.into_iter().rev() {
+            p.insert_object(0, object, &CharProps::default()).unwrap();
+        }
+        s.sel = Selection::caret(wordcraft_doc::Pos::body(0, 0));
+        s
+    };
+    let marks = vec![InlineObject::BookmarkStart { name: "a".into() }, InlineObject::BookmarkEnd { name: "a".into() }];
+    let mut s = begins_with(marks, None);
+    s.run("insert.dropCap", &json!({"lines": 3})).unwrap();
+    let l = s.layout();
+    let large = l.pages[0].items.iter().find_map(|i| if let crate::layout::Placed::Lines { para, .. } = i { para.drop_cap_in_file() } else { None });
+    assert!(large.is_some_and(|(size, ..)| size > 30.0), "{large:?}");
+    let control = || InlineObject::ControlStart { control: Box::new(ContentControl::default()) };
+    for (objects, behind) in [
+        (vec![InlineObject::Equation { linear: "x".into(), display: false, math: Default::default() }], None),
+        // One around the first word is around more than the letter.
+        (vec![control()], Some(InlineObject::ControlEnd)),
+    ] {
+        let mut s = begins_with(objects, behind);
+        assert_eq!(s.why_disabled("insert.dropCap"), Some("the paragraph doesn't start with a letter"));
+        assert!(s.run("insert.dropCap", &json!({"lines": 3})).is_err());
+    }
+}
+
+/// The letters are a paragraph of their own in Word: the look of the text behind them says nothing of them.
+#[test]
+fn a_look_that_is_taken_from_a_paragraph_or_given_to_one_leaves_the_drop_cap() {
+    let mut s = Session::new(wordcraft_doc::Document::from_text("First paragraph\nSecond paragraph\nThird paragraph"));
+    let at = |s: &mut Session, block: usize| s.sel = Selection::caret(wordcraft_doc::Pos::body(block, 2));
+    let caps = |s: &Session| -> Vec<Option<u8>> { s.doc.body.iter().filter_map(|b| b.as_para()).map(|p| p.props.drop_cap).collect() };
+    at(&mut s, 0);
+    s.run("insert.dropCap", &json!({"lines": 3, "distance": 4.0})).unwrap();
+    s.run("para.align", &json!({"value": "center"})).unwrap();
+    s.run("styles.create", &json!({"name": "Mine"})).unwrap();
+    s.run("styles.updateToMatch", &json!({})).unwrap();
+    let mine = s.doc.styles.find("Mine").unwrap().para.clone();
+    assert_eq!((mine.align, mine.drop_cap, mine.drop_cap_distance), (Some(Align::Center), None, None));
+    assert_eq!(caps(&s), [Some(3), None, None]);
+    // The brush: from the paragraph with one, and over it.
+    s.run("edit.formatPainter", &json!({})).unwrap();
+    at(&mut s, 1);
+    s.run("edit.pasteFormat", &json!({})).unwrap();
+    assert_eq!(caps(&s), [Some(3), None, None]);
+    assert_eq!(s.doc.para_at(&s.sel.focus).unwrap().props.style.as_deref(), Some("Mine"));
+    at(&mut s, 2);
+    s.run("edit.formatPainter", &json!({})).unwrap();
+    at(&mut s, 0);
+    s.run("edit.pasteFormat", &json!({})).unwrap();
+    assert_eq!(caps(&s), [Some(3), None, None]);
+    assert_eq!(s.doc.para_at(&s.sel.focus).unwrap().props.style.as_deref(), None);
+}
+
+/// Letters that a file has in a frame of their own, for they can't be put to the text behind them: None takes
+/// the frame away, and there is no drop cap in one.
+#[test]
+fn a_drop_cap_in_a_frame_of_its_own_can_be_taken_away() {
+    use wordcraft_doc::props::{FrameCap, TextFrame};
+
+    let mut s = Session::new(wordcraft_doc::Document::from_text("A\nlpha text"));
+    let p = s.doc.para_mut(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap();
+    p.props.frame = Some(TextFrame { w: Some(40.0), ..TextFrame::of_drop_cap(FrameCap { lines: 3, margin: false }, 0.0) });
+    s.sel = Selection::caret(wordcraft_doc::Pos::body(0, 0));
+    assert_eq!(s.why_disabled("insert.dropCap"), None);
+    let now = drop_cap_state(&s);
+    assert_eq!((now.position, now.lines, now.distance, now.in_frame), ("dropped", 3, 0.0, true));
+    assert!(s.run("insert.dropCap", &json!({"position": "margin"})).is_err());
+    s.run("insert.dropCap", &json!({"position": "none"})).unwrap();
+    assert_eq!(s.doc.para_at(&s.sel.focus).unwrap().props.frame, None);
+    let now = drop_cap_state(&s);
+    assert_eq!((now.position, now.in_frame), ("none", false));
+}

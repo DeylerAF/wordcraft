@@ -227,7 +227,6 @@ impl Reader {
             self.end_paragraph();
         }
         self.close_tables(0);
-        self.end_letter();
         let Some(Aside { kind, outer }) = self.asides.pop() else { return };
         let Story { mut blocks, .. } = std::mem::replace(&mut self.story, outer);
         if !matches!(blocks.last().map(|block| &**block), Some(Block::Para(_))) {

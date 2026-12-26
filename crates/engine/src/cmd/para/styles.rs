@@ -212,7 +212,8 @@ pub(super) fn create_style(s: &mut Session, v: &Value) -> CmdResult {
         st.chr.ins = None;
         st.chr.del = None;
         st.chr.fmt_change = None;
-        st.para = st.para.formatting();
+        // (A drop cap is of its letters: they are no part of what the style says of a paragraph.)
+        st.para = st.para.formatting().with_drop_cap_of(&ParaProps::default());
     }
     Arc::make_mut(&mut s.doc.styles).upsert(st);
     apply_style(s, &json!({"style": id}))?;
@@ -578,8 +579,10 @@ pub(super) fn update_to_match(s: &mut Session, v: &Value) -> CmdResult {
 const CHAR_KEEP: &[&str] = &["style", "link", "ins", "del", "fmtChange"];
 
 /// Paragraph properties Update to Match leaves alone: the style, its outline level (a heading
-/// stays a heading), list numbering and revisions.
-const PARA_KEEP: &[&str] = &["style", "outlineLevel", "numbering", "numChange", "fmtChange"];
+/// stays a heading), list numbering, the drop cap (whose letters are a paragraph of their own in Word)
+/// and revisions.
+const PARA_KEEP: &[&str] =
+    &["style", "outlineLevel", "numbering", "dropCap", "dropCapMargin", "dropCapDistance", "dropCapFont", "dropCapLetter", "numChange", "fmtChange"];
 
 fn props_map<T: serde::Serialize>(t: &T) -> serde_json::Map<String, Value> {
     match serde_json::to_value(t) {

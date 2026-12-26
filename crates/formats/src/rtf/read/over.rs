@@ -144,8 +144,6 @@ pub(super) fn para(words: &ParaProps, base: &ResolvedPara, numbering: Option<Num
         suppress_hyphens: switch(words.suppress_hyphens, base.suppress_hyphens),
         suppress_line_numbers: switch(words.suppress_line_numbers, base.suppress_line_numbers),
         bidi: words.bidi.filter(|is| *is != base.bidi),
-        drop_cap: words.drop_cap,
-        drop_cap_margin: words.drop_cap_margin,
         frame: words.frame.clone().filter(|frame| base.frame.as_ref() != Some(frame)),
         kinsoku: words.kinsoku.filter(|is| *is != base.kinsoku),
         word_wrap: words.word_wrap.filter(|is| *is != base.word_wrap),

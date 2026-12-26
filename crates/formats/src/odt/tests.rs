@@ -510,6 +510,72 @@ fn what_only_a_paragraph_can_say_is_passed_down_to_it() {
     assert!(para(&doc.body, at("Go")).props.drop_cap.is_some(), "{:?}", para(&doc.body, at("Go")).props);
 }
 
+/// A drop cap is of as many letters as its file says, or of its first word, whoever says so: the paragraph's own style, one
+/// that it comes from, or the one that it has. The tab stops that carry the count are no part of the document.
+#[test]
+fn a_drop_cap_has_the_letters_its_file_says() {
+    let drop = |length: &str| format!(r#"<style:drop-cap style:lines="3" {length} style:distance="0.1cm"/>"#);
+    let style = |name: &str, parent: &str, inside: &str| {
+        format!(
+            r#"<style:style style:name="{name}" style:family="paragraph"{parent}><style:paragraph-properties>{inside}</style:paragraph-properties></style:style>"#
+        )
+    };
+    let (standard, of_named) = (r#" style:parent-style-name="Standard""#, r#" style:parent-style-name="Two""#);
+    let tabs = r#"<style:tab-stops><style:tab-stop style:position="3cm"/></style:tab-stops>"#;
+    let styles = style("Two", standard, &(tabs.to_string() + &drop(r#"style:length="2""#)));
+    let automatic = [
+        style("P1", standard, &drop(r#"style:length="1""#)),
+        style("P2", standard, &drop("")),
+        style("P3", standard, &drop(r#"style:length="3""#)),
+        style("P4", standard, &(tabs.to_string() + &drop(r#"style:length="word""#))),
+        style("P5", of_named, ""),
+        style("P6", of_named, r#"<style:drop-cap/>"#),
+        style("P7", "", &drop(r#"style:length="4000000000""#)),
+        style("P8", standard, &drop(r#"style:length="2""#)),
+    ]
+    .concat();
+    let names = ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "Two"];
+    let bookmark = r#"<text:bookmark-start text:name="a"/><text:bookmark-end text:name="a"/>"#;
+    let paragraph = |name: &&str| {
+        let mark = if *name == "P8" { bookmark } else { "" };
+        format!(r#"<text:p text:style-name="{name}">{mark}Once upon a time there was a letter.</text:p>"#)
+    };
+    let body: String = names.iter().map(paragraph).collect();
+    let mut doc = Text { styles: &styles, automatic: &automatic, body: &body, ..Text::default() }.open();
+    let caps = |doc: &Document| -> Vec<(Option<u8>, Option<u8>, Vec<f32>)> {
+        let of = |at: usize| {
+            let (p, stops) = (para(&doc.body, at), stops(doc, at));
+            (p.props.drop_cap, p.props.drop_cap_letter.as_ref().map(|own| own.letters), stops.iter().map(|stop| stop.round()).collect())
+        };
+        (0..names.len()).map(of).collect()
+    };
+    let (three, tab) = (Some(3), vec![85.0]);
+    let expected = [
+        (three, None, vec![]),
+        (three, None, vec![]),
+        (three, Some(3), vec![]),
+        (three, Some(4), tab.clone()),
+        (three, Some(2), tab.clone()),
+        (None, None, tab.clone()),
+        (three, Some(32), vec![]),
+        (three, Some(2), vec![]),
+        (three, Some(2), tab),
+    ];
+    for turn in 0..3 {
+        assert_eq!(caps(&doc), expected, "{turn}");
+        for (ext, again) in saved(&doc) {
+            assert_eq!(caps(&again), expected, "{turn} {ext}");
+        }
+        let flat = String::from_utf8(export_flat(&doc).unwrap()).unwrap();
+        for (length, times) in [("1", 2), ("2", 3), ("3", 1), ("4", 1)] {
+            let found = flat.matches(&format!(r#"style:length="{length}""#)).count();
+            assert!(found >= 1 && found <= times, "{length}: {found}");
+        }
+        assert!(!flat.contains("1500pt") && !flat.contains("style:type=\"center\""), "{flat}");
+        doc = import(&export(&doc).unwrap()).unwrap();
+    }
+}
+
 /// The width of a double line in the file is that of its lines and gap together, and that of each
 /// in the document.
 #[test]

@@ -2,7 +2,7 @@
 
 use wordcraft_doc::numbering::LevelSuffix;
 use wordcraft_doc::para::{NoteKind, OBJ, PTabAlign};
-use wordcraft_doc::props::{Align, Border, CharProps, LineSpacing, NumRef, ParaProps, TabAlign, TabLeader, TabStop, TextColor, VertAlign};
+use wordcraft_doc::props::{Align, Border, CharProps, LineSpacing, NumRef, ParaProps, TabAlign, TabLeader, TabStop, TextColor, TextFrame, VertAlign};
 use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
 use wordcraft_doc::{InlineObject, Paragraph, bidi, link};
 
@@ -363,10 +363,11 @@ impl Writer<'_> {
     }
 
     pub(super) fn paragraph(&mut self, p: &Paragraph, place: Place, end: End) {
-        if let Some((letter, rest)) = self.large_letter(p) {
+        // The letters of a drop cap are a paragraph of their own, in a frame that is as high as its lines.
+        if let Some((letters, text)) = self.doc.split_drop_cap(p) {
             let (above, below) = place.room;
-            self.paragraph(&letter, Place { room: (above, 0.0), ..place }, End::Par);
-            return self.paragraph(&rest, Place { room: (0.0, below), ..place }, end);
+            self.paragraph(&letters, Place { room: (above, 0.0), ..place }, End::Par);
+            return self.paragraph(&text, Place { room: (0.0, below), ..place }, end);
         }
         let doc = self.doc;
         self.width = place.width;
@@ -401,34 +402,6 @@ impl Writer<'_> {
         self.runs(p, letters, &of_style);
         self.end(p, letters, &of_style, end);
         self.out.push('\n');
-    }
-
-    /// A paragraph that begins with a large letter as the two it is in RTF: the letter in a frame of
-    /// its own, as high as its lines, and the rest.
-    fn large_letter(&self, p: &Paragraph) -> Option<(Paragraph, Paragraph)> {
-        let look = self.doc.styles.resolve_para(&p.props);
-        let (len, own) = self.doc.drop_cap_letter(p).filter(|_| look.numbering.is_none())?;
-        let mut letter = p.clone();
-        let mut rest = letter.split_off(len).ok()?;
-        rest.props.drop_cap = Some(0);
-        rest.section = p.section.clone();
-        letter.section = None;
-        let half = |points: f32| (points * 2.0).round() / 2.0;
-        let stands = |props: &mut CharProps, size: Option<f32>, raise: f32, in_font: bool| {
-            (props.size, props.position) = (size.map(half), Some(half(raise)));
-            if in_font && look.drop_cap_font.is_some() {
-                props.font.clone_from(&look.drop_cap_font);
-            }
-        };
-        stands(&mut letter.mark, Some(own.size), own.raise, true);
-        for piece in p.letters_alike(len, Some(&own)) {
-            let (size, raise) = piece.other.map_or((Some(own.size), own.raise), |other| (other.size, other.raise));
-            letter.format(piece.range.start, piece.range.end, &|props| stands(props, size, raise, piece.in_font)).ok()?;
-        }
-        letter.props.drop_cap = Some(look.drop_cap);
-        letter.props.line_spacing = Some(LineSpacing::Exactly(own.line));
-        letter.props.keep_next = Some(true);
-        Some((letter, rest))
     }
 
     pub(super) fn in_table(&mut self, place: Place, w: &mut Words) {
@@ -681,16 +654,22 @@ pub(super) fn tab_words(stop: &TabStop, w: &mut Words) {
     w.number("tx", twips(stop.pos));
 }
 
-/// The place of a frame around the paragraph, or of its large first letter.
+/// The place of a frame around the paragraph.
 fn frame_words(p: &ResolvedPara, w: &mut Words) {
-    if p.drop_cap > 0 {
-        w.word("pvpara");
-        w.number("dfrmtxtx", twips(p.drop_cap_distance));
-        w.number("dropcapli", i64::from(p.drop_cap));
-        w.number("dropcapt", if p.drop_cap_margin { 2 } else { 1 });
-        w.word("wraparound");
-    }
     let Some(frame) = &p.frame else { return };
+    if let Some(cap) = frame.cap {
+        // One where a drop cap stands says no more of its place.
+        let alone = *frame == TextFrame::of_drop_cap(cap, frame.h_space);
+        if alone {
+            w.word("pvpara");
+            w.number("dfrmtxtx", twips(frame.h_space));
+        }
+        w.number("dropcapli", i64::from(cap.lines));
+        w.number("dropcapt", if cap.margin { 2 } else { 1 });
+        if alone {
+            return w.word("wraparound");
+        }
+    }
     if let Some(width) = frame.w {
         w.number("absw", twips(width));
     }

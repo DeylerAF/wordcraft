@@ -43,12 +43,22 @@ fn styles_from_shared(styles: craft_wordmodel::styles::StyleSheet) -> Result<wor
     for st in &mut sheet.styles {
         migrate_change_slot(&mut st.para_change, &mut st.para.fmt_change);
         migrate_change_slot(&mut st.chr_change, &mut st.chr.fmt_change);
+        if let Some(frame) = &mut st.para.frame {
+            crate::drop_caps::from_shared(frame);
+        }
     }
     Ok(sheet)
 }
 
-fn styles_to_shared(styles: &wordcraft_doc::styles::StyleSheet) -> Result<craft_wordmodel::styles::StyleSheet, DocxError> {
-    let mut sheet: craft_wordmodel::styles::StyleSheet = convert_ref(styles)?;
+fn styles_to_shared(styles: &wordcraft_doc::styles::StyleSheet, marks: Marks) -> Result<craft_wordmodel::styles::StyleSheet, DocxError> {
+    let mut styles = std::borrow::Cow::Borrowed(styles);
+    let of_drop_cap = |props: &wordcraft_doc::ParaProps| props.frame.is_some() || props.drop_cap.is_some();
+    if matches!(marks, Marks::Marked(..)) && styles.styles.iter().any(|style| of_drop_cap(&style.para)) {
+        for style in &mut styles.to_mut().styles {
+            crate::drop_caps::style_to_shared(&mut style.para);
+        }
+    }
+    let mut sheet: craft_wordmodel::styles::StyleSheet = convert_ref(styles.as_ref())?;
     for st in &mut sheet.styles {
         if st.para_change.is_none() && st.para.fmt_change.is_some() {
             st.para_change = st.para.fmt_change.clone();
@@ -70,6 +80,8 @@ struct Carried {
     graphics: HashMap<usize, Arc<wordcraft_doc::graphic::Graphic>>,
     /// The looks of the pictures that carry their number, from 1 on ([`crate::looks`]).
     looks: Vec<Arc<PictureLook>>,
+    /// Whether the letters of a drop cap that the shared reader joined to its text itself were a paragraph of their own.
+    joined: bool,
 }
 
 fn blocks_from_shared(source: craft_wordmodel::Blocks, carried: &mut Carried) -> Result<wordcraft_doc::Blocks, DocxError> {
@@ -99,14 +111,11 @@ fn paragraph_value_from_shared(source: craft_wordmodel::para::Paragraph, carried
     paragraph.mark = convert(mark)?;
     paragraph.objects = objects.into_iter().map(|o| object_value_from_shared(o, carried)).collect::<Result<_, _>>()?;
     paragraph.section = section.map(|section| convert(*section).map(Box::new)).transpose()?;
-    // Only a drop cap can carry the mark of its letters ([`crate::drop_caps::mark_letters`]).
-    let letters = if paragraph.props.drop_cap.is_some() { crate::drop_caps::take_letters(&mut paragraph) } else { None };
-    match letters {
-        // A frame of letters the shared reader joined to the paragraph after it: its count is the frame's.
-        Some(letters) if paragraph.text.chars().count() > letters => paragraph.settle_drop_cap_of(letters),
-        // A frame of letters alone is no drop cap, as it was before.
-        Some(_) => {}
-        None => paragraph.settle_drop_cap(),
+    if let Some(frame) = &mut paragraph.props.frame {
+        crate::drop_caps::from_shared(frame);
+    }
+    if carried.joined {
+        paragraph.settle_drop_cap();
     }
     Ok(paragraph)
 }
@@ -266,12 +275,18 @@ fn missing_pictures_from_shared(source: craft_wordmodel::MissingPictures) -> Res
 
 /// Converts the shared reader's model without copying the full document or its embedded media.
 pub fn from_shared_model(source: craft_wordmodel::Document) -> Result<wordcraft_doc::Document, DocxError> {
-    from_shared_marked(source, Vec::new())
+    from_shared(source, Carried { graphics: HashMap::new(), looks: Vec::new(), joined: false })
 }
 
 /// [`from_shared_model`] of a package whose pictures carry the numbers of these looks
-/// ([`crate::looks`]).
-pub(crate) fn from_shared_marked(mut source: craft_wordmodel::Document, looks: Vec<Arc<PictureLook>>) -> Result<wordcraft_doc::Document, DocxError> {
+/// ([`crate::looks`]), and whose drop caps are frames ([`crate::drop_caps`]).
+pub(crate) fn from_shared_marked(source: craft_wordmodel::Document, looks: Vec<Arc<PictureLook>>) -> Result<wordcraft_doc::Document, DocxError> {
+    let mut document = from_shared(source, Carried { graphics: HashMap::new(), looks, joined: true })?;
+    document.join_drop_caps();
+    Ok(document)
+}
+
+fn from_shared(mut source: craft_wordmodel::Document, mut carried: Carried) -> Result<wordcraft_doc::Document, DocxError> {
     let mut fit_state = None;
     let fit_key = source.passthrough.keys().find(|k| k.eq_ignore_ascii_case(crate::fit::PART)).cloned();
     if let Some(key) = fit_key
@@ -303,7 +318,6 @@ pub(crate) fn from_shared_marked(mut source: craft_wordmodel::Document, looks: V
         ..
     } = source;
 
-    let mut carried = Carried { graphics: HashMap::new(), looks };
     let mut document = wordcraft_doc::Document::new();
     document.body = blocks_from_shared(body, &mut carried)?;
     document.last_section = convert(last_section)?;
@@ -336,9 +350,8 @@ pub(crate) fn from_shared_marked(mut source: craft_wordmodel::Document, looks: V
 /// The number that a picture with this look gets; `None` when there are no more.
 pub(crate) type Number<'a> = &'a dyn Fn(Arc<PictureLook>) -> Option<u32>;
 
-/// How much of a paragraph is a drop cap, in pieces that look alike: how many bytes each is, and the
-/// character that goes in its place ([`crate::drop_caps`]).
-pub(crate) type Letters<'a> = &'a dyn Fn(&wordcraft_doc::Paragraph) -> Vec<(usize, char)>;
+/// The two paragraphs that one with a drop cap is in a package: its letters, and the text behind them.
+pub(crate) type Split<'a> = &'a dyn Fn(&wordcraft_doc::Paragraph) -> Option<(wordcraft_doc::Paragraph, wordcraft_doc::Paragraph)>;
 
 /// How what the shared model has no place for goes into it.
 #[derive(Clone, Copy)]
@@ -348,12 +361,28 @@ enum Marks<'a> {
     Plain,
     /// Preset shapes as freeforms that stand for them, which [`crate::presets`] makes presets again
     /// in the package written from the model, pictures with the numbers of their looks, which
-    /// [`crate::looks`] puts back in it, and drop caps with the characters that stand for them.
-    Marked(Number<'a>, Letters<'a>),
+    /// [`crate::looks`] puts back in it, and the letters of drop caps in frames that carry the sign of
+    /// one, which [`crate::drop_caps`] makes drop caps again.
+    Marked(Number<'a>, Split<'a>),
 }
 
 fn blocks_to_shared(source: &wordcraft_doc::Blocks, marks: Marks) -> Result<craft_wordmodel::Blocks, DocxError> {
-    source.iter().map(|block| block_value_to_shared(block, marks).map(Arc::new)).collect()
+    let mut out = craft_wordmodel::Blocks::with_capacity(source.len());
+    for block in source {
+        let two = match marks {
+            Marks::Marked(_, split) => block.as_para().and_then(split),
+            Marks::Plain => None,
+        };
+        match two {
+            Some((letters, text)) => {
+                for paragraph in [&letters, &text] {
+                    out.push(Arc::new(craft_wordmodel::Block::Para(paragraph_value_to_shared(paragraph, marks)?)));
+                }
+            }
+            None => out.push(Arc::new(block_value_to_shared(block, marks)?)),
+        }
+    }
+    Ok(out)
 }
 
 fn block_value_to_shared(source: &wordcraft_doc::Block, marks: Marks) -> Result<craft_wordmodel::Block, DocxError> {
@@ -404,39 +433,15 @@ fn paragraph_value_to_shared(source: &wordcraft_doc::para::Paragraph, marks: Mar
         .iter()
         .map(|run| Ok(craft_wordmodel::para::Run { len: run.len, props: convert(sanitize_char_props(run.props.clone()))? }))
         .collect::<Result<_, DocxError>>()?;
-    paragraph.props = convert(sanitize_para_props(source.props.clone()))?;
+    let mut props = sanitize_para_props(source.props.clone());
+    if let (Some(frame), Marks::Marked(..)) = (&mut props.frame, marks) {
+        crate::drop_caps::to_shared(frame);
+    }
+    paragraph.props = convert(props)?;
     paragraph.mark = convert(sanitize_char_props(source.mark.clone()))?;
     paragraph.objects = source.objects.iter().map(|o| object_value_to_shared(o, marks)).collect::<Result<_, _>>()?;
     paragraph.section = source.section.as_ref().map(|section| convert_ref(section.as_ref()).map(Box::new)).transpose()?;
-    if let Marks::Marked(_, letters) = marks {
-        put_signs(&mut paragraph, &letters(source));
-    }
     Ok(paragraph)
-}
-
-/// Puts a sign in place of each piece at the beginning of a paragraph's text, so many bytes that are in one run, in a run
-/// of its own with their look.
-fn put_signs(paragraph: &mut craft_wordmodel::para::Paragraph, pieces: &[(usize, char)]) {
-    let len: usize = pieces.iter().map(|(len, _)| len).sum();
-    let Some(rest) = paragraph.text.get(len..).filter(|_| len > 0) else { return };
-    let mut signs = Vec::with_capacity(pieces.len());
-    let mut runs = std::mem::take(&mut paragraph.runs).into_iter();
-    let mut run = runs.next();
-    for (len, sign) in pieces {
-        let mut left = *len;
-        let mut look = None;
-        while let Some(now) = run.as_mut().filter(|_| left > 0) {
-            let taken = now.len.min(left);
-            (now.len, left) = (now.len - taken, left - taken);
-            look.get_or_insert_with(|| now.props.clone());
-            if now.len == 0 {
-                run = runs.next();
-            }
-        }
-        signs.push(craft_wordmodel::para::Run { len: sign.len_utf8(), props: look.unwrap_or_default() });
-    }
-    paragraph.text = pieces.iter().map(|(_, sign)| *sign).chain(rest.chars()).collect();
-    paragraph.runs = signs.into_iter().chain(run).chain(runs).collect();
 }
 
 fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, marks: Marks) -> Result<craft_wordmodel::para::InlineObject, DocxError> {
@@ -562,9 +567,14 @@ pub fn to_shared_model(source: &wordcraft_doc::Document) -> Result<craft_wordmod
 
 /// Converts a WordCraft document to the shared model for a package whose preset shapes and picture
 /// looks are put back afterwards ([`crate::presets::restore_package`],
-/// [`crate::looks::restore_package`]); `number` keeps each look.
-pub(crate) fn to_shared_marked(source: &wordcraft_doc::Document, number: Number, letters: Letters) -> Result<craft_wordmodel::Document, DocxError> {
-    to_shared(source, Marks::Marked(number, letters))
+/// [`crate::looks::restore_package`]); `number` keeps each look. The letters of its drop caps are paragraphs of their own
+/// ([`crate::drop_caps`]).
+pub(crate) fn to_shared_marked(source: &wordcraft_doc::Document, number: Number) -> Result<craft_wordmodel::Document, DocxError> {
+    // (Looking up the style of each paragraph is only for documents that have one with a drop cap.)
+    let has = |props: &wordcraft_doc::ParaProps| props.drop_cap.is_some_and(|lines| lines > 0);
+    let styled = has(&source.styles.default_para) || source.styles.styles.iter().any(|style| has(&style.para));
+    let split = |p: &wordcraft_doc::Paragraph| if styled || has(&p.props) { source.split_drop_cap(p) } else { None };
+    to_shared(source, Marks::Marked(number, &split))
 }
 
 fn to_shared(source: &wordcraft_doc::Document, marks: Marks) -> Result<craft_wordmodel::Document, DocxError> {
@@ -572,7 +582,7 @@ fn to_shared(source: &wordcraft_doc::Document, marks: Marks) -> Result<craft_wor
     document.body = blocks_to_shared(&source.body, marks)?;
     document.last_section = convert_ref(&source.last_section)?;
     document.parts = source.parts.iter().map(|(&id, part)| Ok((id, part_value_to_shared(part, marks)?))).collect::<Result<_, DocxError>>()?;
-    document.styles = Arc::new(styles_to_shared(source.styles.as_ref())?);
+    document.styles = Arc::new(styles_to_shared(source.styles.as_ref(), marks)?);
     document.numbering = Arc::new(convert_ref(source.numbering.as_ref())?);
     document.comments = convert_ref(&source.comments)?;
     document.revisions = convert_ref(&source.revisions)?;

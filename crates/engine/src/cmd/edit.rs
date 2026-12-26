@@ -1205,7 +1205,8 @@ fn paste_format(s: &mut Session, _: &Value) -> CmdResult {
     }
     // The armed brush paints captured paragraph properties even onto a partial selection.
     if let Some(para) = para.filter(|_| brush || paragraph_format_selection(s)) {
-        s.doc.format_paragraphs(&a, &b, &|p| *p = para.clone())?;
+        // (A drop cap is of its letters, and stays with them.)
+        s.doc.format_paragraphs(&a, &b, &|p| *p = para.clone().with_drop_cap_of(p))?;
     }
     if !sticky {
         s.painter = None;

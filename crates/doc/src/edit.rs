@@ -1301,7 +1301,7 @@ impl Document {
         let i = pos.path.last();
         let mut tail = self.para_mut(pos.story, &pos.path)?.split_off(pos.off)?;
         if pos.off > 0 {
-            clear_drop_cap(&mut tail.props);
+            crate::drop_cap::clear_drop_cap(&mut tail.props);
         }
         let bl = self.container_mut(pos.story, &pos.path)?;
         bl.insert((i + 1).min(bl.len()), para_block(tail));
@@ -2601,15 +2601,6 @@ fn table_style_para(doc: &Document, pos: &Pos) -> Option<ParaProps> {
     let (tp, _, _) = pos.path.cell()?;
     let id = doc.table(pos.story, &tp)?.props.style.as_deref()?;
     Some(doc.styles.table_style(id)?.para.clone())
-}
-
-/// Take the drop cap (and its options) off a paragraph's properties.
-fn clear_drop_cap(props: &mut crate::props::ParaProps) {
-    props.drop_cap = None;
-    props.drop_cap_margin = None;
-    props.drop_cap_distance = None;
-    props.drop_cap_font = None;
-    props.drop_cap_letter = None;
 }
 
 #[cfg(test)]

@@ -277,7 +277,6 @@ impl Reader {
             self.end_paragraph();
         }
         self.close_tables(0);
-        self.end_letter();
         let mut doc = self.doc;
         doc.body = self.story.blocks;
         // A file whose last word ends a section ends its last one there.
@@ -292,6 +291,7 @@ impl Reader {
         doc.settings.compat_mode = Some(15);
         doc.settings.sum_paragraph_spacing = !self.larger_space;
         self.notes.settle(&mut doc);
+        doc.join_drop_caps();
         doc.ensure_nonempty();
         doc
     }

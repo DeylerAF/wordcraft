@@ -267,7 +267,8 @@ pub fn export(doc: &Document) -> Result<Vec<u8>, String> {
 
 /// [`export`] with `after`, which has `\n` between its lines, at the end.
 pub(crate) fn export_with(doc: &Document, after: &str) -> Result<Vec<u8>, String> {
-    let lines = lines(doc)?;
+    let whole = doc.with_letters_in_text();
+    let lines = lines(&whole)?;
     Ok(match Source::of(doc, FORMAT) {
         Some(source) => source.with_lines(&lines, after),
         None => (lines.join("\n") + after).replace('\n', LINE_END).into_bytes(),

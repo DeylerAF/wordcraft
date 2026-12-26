@@ -1,5 +1,6 @@
+use craft_xml::El;
 use wordcraft_doc::props::{DropCapLetter, OtherLetters, Rgb, TextColor};
-use wordcraft_doc::{Block, CharProps, PartKind, para_block};
+use wordcraft_doc::{Block, CharProps, Document, Paragraph, PartKind, para_block};
 
 use super::*;
 
@@ -17,7 +18,7 @@ fn document(paragraphs: impl IntoIterator<Item = Paragraph>) -> Document {
 
 fn markup(bytes: &[u8], part: &str) -> El {
     let text = crate::vectors::Package::open(bytes).unwrap().text(part).unwrap();
-    assert!(!text.chars().any(|c| u32::from(c) >= FIRST), "{text}");
+    assert_eq!(restore(&text), None, "nothing is left of how they went through the shared model");
     craft_xml::parse(text.as_bytes()).unwrap()
 }
 
@@ -83,8 +84,7 @@ fn the_letters_of_another_program_keep_their_size() {
     assert_eq!(p.find("w:spacing").and_then(|e| e.attr("w:line")), Some("1040"));
     let back = body(&crate::read(&bytes).unwrap()).remove(0);
     assert_eq!(back.text, "\u{201c}Once,\u{201d} it began");
-    // (The height of the line is that of the lines beside it: the layout knows it.)
-    assert_eq!(back.props.drop_cap_letter, Some(DropCapLetter { line: 0.0, ..own }));
+    assert_eq!(back.props.drop_cap_letter, Some(own));
     assert_eq!((back.props.drop_cap, back.props.drop_cap_font.as_deref()), (Some(4), Some("Georgia")));
     assert_eq!(back.runs.len(), 1);
 }
@@ -200,22 +200,26 @@ fn the_look_of_a_letter_has_its_parts_in_their_order() {
     assert_eq!(names, ["w:position", "w:sz", "w:szCs", "w:rPrChange"]);
 }
 
-/// The letters behind the first one where their run is not one of the paragraph's own: in the text, in its size.
+/// Letters that are in a link are in it in their frame too.
 #[test]
-fn letters_in_a_link_of_their_own_stay_in_the_text() {
+fn letters_in_a_link_of_their_own_keep_it() {
     let mut doc = document([paragraph("\u{201c}Alpha text", 3)]);
     let quote = "\u{201c}".len();
+    let link = "https://example.com/?a=1&b=2";
     if let Ok(p) = doc.para_mut(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0)) {
         let others = vec![OtherLetters { at: 0, text: "\u{201c}".into(), size: Some(20.0), raise: 0.0 }];
         p.props.drop_cap_letter = Some(DropCapLetter { letters: 2, size: 57.5, line: 42.0, raise: 0.0, others });
-        p.format(quote, quote + 1, &|look| look.link = Some("https://example.com/?a=1&b=2".into())).unwrap();
+        p.format(quote, quote + 1, &|look| look.link = Some(link.into())).unwrap();
         p.format(0, quote, &|look| look.color = Some(TextColor::Rgb(Rgb(0xC0, 0, 0)))).unwrap();
     }
     let bytes = crate::write(&doc).unwrap();
     let root = markup(&bytes, "word/document.xml");
-    let texts: Vec<String> = root.find_all("w:p").map(|p| p.find_all("w:t").map(|t| t.text().into_owned()).collect()).collect();
-    assert_eq!(texts.concat(), "\u{201c}Alpha text", "{texts:?}");
-    assert_eq!(body(&crate::read(&bytes).unwrap())[0].text, "\u{201c}Alpha text");
+    let of = |p: &El, name: &str| -> String { p.find_all(name).flat_map(|e| e.find_all("w:t")).map(|t| t.text().into_owned()).collect() };
+    let texts: Vec<_> = root.find_all("w:p").map(|p| (of(p, "w:r"), of(p, "w:hyperlink"))).collect();
+    assert_eq!(texts, [("\u{201c}A".to_string(), "A".to_string()), ("lpha text".to_string(), String::new())]);
+    let back = body(&crate::read(&bytes).unwrap()).remove(0);
+    assert_eq!((back.text.as_str(), back.props_of_char(quote).link.as_deref()), ("\u{201c}Alpha text", Some(link)));
+    assert_eq!(back.props_of_char(quote + 1).link, None);
 }
 
 #[test]
@@ -232,8 +236,7 @@ fn drop_caps_are_written_in_every_part_and_as_one_file() {
         assert_eq!((p.find("w:t").unwrap().text().as_ref(), half_points(letters(p), "w:sz") > 12.0), (letter, true));
     }
     let flat = String::from_utf8(crate::write_flat(&doc).unwrap()).unwrap();
-    assert!(!flat.chars().any(|c| u32::from(c) >= FIRST));
-    assert_eq!(flat.matches("w:lineRule=\"exact\"").count(), 2);
+    assert_eq!((restore(&flat), flat.matches("w:dropCap=\"drop\" w:lines=\"2\"").count()), (None, 2));
 }
 
 #[test]
@@ -242,12 +245,51 @@ fn a_paragraph_that_is_only_a_letter_has_none() {
     assert!(markup(&bytes, "word/document.xml").find("w:framePr").is_none());
 }
 
+/// A drop cap goes through the shared model as a frame that carries what it is, and comes out as it was.
 #[test]
-fn a_frame_that_is_no_drop_cap_is_not_marked() {
-    // `dropCap="none"` is a plain frame: the reader joins no drop cap to it, so nothing may take
-    // the count's mark out of the text later. A `drop` frame of the same text is marked.
-    let frame = r#"<w:p><w:pPr><w:framePr w:dropCap="none" w:lines="2" w:wrap="around"/></w:pPr><w:r><w:t>Hello</w:t></w:r></w:p>"#;
-    assert_eq!(super::mark_letters(frame), None);
-    let drop = frame.replace("none", "drop");
-    assert!(super::mark_letters(&drop).is_some());
+fn a_drop_cap_is_a_frame_with_a_sign_and_one_again() {
+    let of = |frame: &str| format!("<w:p><w:pPr>{frame}</w:pPr><w:r><w:t>Hello</w:t></w:r></w:p>");
+    let around = r#"w:wrap="around" w:vAnchor="text" w:hAnchor="text""#;
+    // (In a file, with the sign, and in the file again.)
+    let cases = [
+        (
+            format!(r#"<w:framePr w:dropCap="drop" w:lines="1" {around}/>"#),
+            format!(r#"<w:framePr {around} w:vSpace="11680"/>"#),
+            format!(r#"<w:framePr w:dropCap="drop" w:lines="1" {around}/>"#),
+        ),
+        (
+            format!(r#"<w:framePr w:hSpace="180" w:lines="10" w:dropCap='margin' w:vSpace="900" {around} w:x="0" w:y="0"></w:framePr>"#),
+            format!(r#"<w:framePr w:hSpace="180" {around} w:x="0" w:y="0" w:vSpace="31580"></w:framePr>"#),
+            format!(r#"<w:framePr w:dropCap="margin" w:lines="10" w:hSpace="180" {around} w:vSpace="900"></w:framePr>"#),
+        ),
+        // A frame that doesn't say of how many lines is one of three.
+        (
+            r#"<w:framePr w:dropCap="drop" w:w="600" w:y="1"/>"#.into(),
+            r#"<w:framePr w:hAnchor="text" w:vAnchor="margin" w:w="600" w:y="1" w:vSpace="15680"/>"#.into(),
+            r#"<w:framePr w:dropCap="drop" w:lines="3" w:hAnchor="text" w:vAnchor="margin" w:w="600" w:y="1"/>"#.into(),
+        ),
+        (
+            r#"<w:framePr dropCap="drop" lines="2"/>"#.into(),
+            r#"<w:framePr w:hAnchor="text" w:vAnchor="margin" w:vSpace="13680"/>"#.into(),
+            r#"<w:framePr w:dropCap="drop" w:lines="2" w:hAnchor="text" w:vAnchor="margin"/>"#.into(),
+        ),
+    ];
+    for (file, signed, again) in cases {
+        assert_eq!(mark(&of(&file)), Some(of(&signed)), "{file}");
+        assert_eq!(restore(&of(&signed)), Some(of(&again)), "{file}");
+    }
+    // So does the one of a style; what a change of the format did away with isn't one that there is.
+    let style = |frame: &str| format!(r#"<w:styles><w:style w:styleId="a"><w:pPr>{frame}</w:pPr></w:style></w:styles>"#);
+    let drop = r#"<w:framePr w:dropCap="drop" w:lines="2"/>"#;
+    assert_eq!(mark(&style(drop)), Some(style(r#"<w:framePr w:hAnchor="text" w:vAnchor="margin" w:vSpace="13680"/>"#)));
+    assert_eq!(mark(&of(&format!("<w:pPrChange><w:pPr>{drop}</w:pPr></w:pPrChange>"))), None);
+    // A frame that is no drop cap has no sign, whatever it says; its anchors are written out, and nothing else changes.
+    for plain in [r#"<w:framePr w:dropCap="none" w:lines="2" w:wrap="around"/>"#, r#"<w:framePr w:wrap="around" w:vSpace="11679"/>"#] {
+        let anchored = plain.replacen("<w:framePr ", r#"<w:framePr w:hAnchor="text" w:vAnchor="margin" "#, 1);
+        assert_eq!((mark(&of(plain)), restore(&of(plain))), (Some(of(&anchored)), None), "{plain}");
+    }
+    assert_eq!(mark(&of(r#"<w:framePr w:vSpace="24000"/>"#)), Some(of(r#"<w:framePr w:hAnchor="text" w:vAnchor="margin" w:vSpace="11679"/>"#)));
+    // Nothing that a file says breaks its markup.
+    let quoted = mark(&of(r#"<w:framePr w:wrap='a"b' w:dropCap="drop"/>"#)).unwrap();
+    assert!(craft_xml::parse(quoted.replace("w:", "").as_bytes()).is_ok(), "{quoted}");
 }

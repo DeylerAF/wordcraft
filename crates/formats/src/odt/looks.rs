@@ -10,7 +10,8 @@
 //! break before it to the next column and a drop cap. Its paragraphs get them themselves
 //! ([`Says`], used by [`super::settle`]). A paragraph that takes a page break of its style away
 //! says so in both kinds of file, but not in the shared model: a tab stop far beyond any paper
-//! ([`MARK`]) carries it through.
+//! ([`MARK`]) carries it through. So do two of other kinds how many letters a drop cap has
+//! ([`letters_mark`]): there it is always one.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -21,7 +22,7 @@ use craft_odf::units::{border, length_pt, rgb};
 use craft_odf::{Limits, NAMESPACES, Package};
 use craft_xml::{Canonical, El, Event, Options, esc_attr};
 use wordcraft_doc::numbering::LevelSuffix;
-use wordcraft_doc::props::{Border, BorderStyle, Borders, ParaProps, Rgb, TabAlign, TabLeader, TabStop};
+use wordcraft_doc::props::{Border, BorderStyle, Borders, DropCapLetter, ParaProps, Rgb, TabAlign, TabLeader, TabStop};
 use wordcraft_doc::styles::{Style, StyleKind, StyleSheet};
 use wordcraft_doc::{Block, Document, Paragraph};
 
@@ -45,6 +46,10 @@ const KINDS: [(&str, &str); 9] = [
 /// least of the ones taken for it: an indent may have been added to it on the way.
 pub(super) const MARK: f32 = 1500.0;
 const MARKS_FROM: f32 = 1200.0;
+/// How far the second of the tab stops that count the letters of a drop cap is behind the first, and
+/// the most letters that it counts.
+const COUNTS_FROM: f32 = 10.0;
+const MAX_LETTERS: u8 = 32;
 /// The room, points, that keeps the lines of a style away from a paragraph without any.
 pub(super) const NO_LINES: &str = "0.01pt";
 /// The most styles looked at, the most a style comes from, and the most tab stops of one.
@@ -79,8 +84,9 @@ pub(super) struct Says {
     pub(super) start: Option<Start>,
     /// Does what follows it start a page?
     pub(super) page_after: Option<bool>,
-    /// Its drop cap as an element, empty where it has none.
-    pub(super) drop_cap: Option<String>,
+    /// Its drop cap as an element, empty where it has none, and how many letters that is of
+    /// ([`letters_mark`]).
+    pub(super) drop_cap: Option<(String, u8)>,
     /// Has it lines on any side?
     pub(super) lines: Option<bool>,
     /// The start tag of its own tab stops.
@@ -98,12 +104,16 @@ impl Says {
     pub(super) fn set_drop_cap(&mut self, attrs: &Attrs) {
         let lines = attrs.get("style:lines").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(1);
         let stated: String = attrs.0.iter().map(|(name, value)| format!(" {name}=\"{}\"", esc_attr(value))).collect();
-        self.drop_cap = Some(if lines > 1 { format!("<style:drop-cap{stated}/>") } else { String::new() });
+        let letters = match attrs.get("style:length").map(str::trim) {
+            Some("word") => 0,
+            length => length.and_then(|v| v.parse::<u32>().ok()).map_or(1, |n| n.clamp(1, u32::from(MAX_LETTERS)) as u8),
+        };
+        self.drop_cap = Some(if lines > 1 { (format!("<style:drop-cap{stated}/>"), letters) } else { Default::default() });
     }
 
     /// Does it say something that only a paragraph can in the document?
     pub(super) fn is_for_paragraphs(&self) -> bool {
-        self.start == Some(Start::Column) || self.page_after == Some(true) || self.drop_cap.as_ref().is_some_and(|d| !d.is_empty())
+        self.start == Some(Start::Column) || self.page_after == Some(true) || self.drop_cap.as_ref().is_some_and(|(d, _)| !d.is_empty())
     }
 }
 
@@ -138,7 +148,6 @@ pub(super) fn scale_double_lines(name: &str, part: &mut Part, attrs: &Attrs, at:
 /// Gives the styles of a document that was read what the file's styles say. `root` is the file's
 /// `styles.xml`.
 pub(super) fn read(doc: &mut Document, root: &El) {
-    unmark(doc);
     let Some(list) = root.child("office:styles") else { return };
     let paragraph = |s: &&El| s.attr("style:family") == Some("paragraph");
     let styles: Vec<(&str, &El)> =
@@ -281,6 +290,27 @@ fn is_mark(stop: &TabStop) -> bool {
     stop.pos > MARKS_FROM
 }
 
+/// The tab stops that say how many letters a drop cap has, 0 for its first word: one in the middle of
+/// its text and one at its end, as far behind it as they are many. Of one letter there is nothing to say.
+pub(super) fn letters_mark(letters: u8) -> Option<[TabStop; 2]> {
+    let stop = |align, pos| TabStop { pos, align, leader: TabLeader::None };
+    (letters != 1).then(|| [stop(TabAlign::Center, MARK), stop(TabAlign::Right, MARK + COUNTS_FROM + f32::from(letters))])
+}
+
+/// What the tab stops at `marks`, each with its kind, say of the letters of a drop cap.
+fn letters_marked(marks: impl Iterator<Item = (TabAlign, f32)>) -> Option<u8> {
+    let (mut from, mut to) = (None, None);
+    for (align, pos) in marks.filter(|(_, pos)| *pos > MARKS_FROM) {
+        match align {
+            TabAlign::Center => from = Some(pos),
+            TabAlign::Right => to = Some(pos),
+            _ => {}
+        }
+    }
+    let letters = (to? - from? - COUNTS_FROM).round();
+    (0.0..=f32::from(MAX_LETTERS)).contains(&letters).then_some(letters as u8)
+}
+
 /// Runs `change` on the paragraphs of a document, in its tables, headers, notes and boxes too, that
 /// are `wanted`: only what holds one is copied to be changed.
 fn change_paragraphs(doc: &mut Document, wanted: &dyn Fn(&Paragraph) -> bool, change: &dyn Fn(&mut Paragraph)) {
@@ -312,13 +342,25 @@ fn change_paragraphs(doc: &mut Document, wanted: &dyn Fn(&Paragraph) -> bool, ch
 }
 
 /// Takes the [`MARK`]s of a document that was read out of it.
-fn unmark(doc: &mut Document) {
+pub(super) fn unmark(doc: &mut Document) {
     change_paragraphs(doc, &|p| p.props.tabs.as_ref().is_some_and(|t| t.iter().any(is_mark)), &|p| {
-        p.props.page_break_before = Some(false);
-        if let Some(tabs) = &mut p.props.tabs {
-            tabs.retain(|t| !is_mark(t));
+        let Some(mut tabs) = p.props.tabs.take() else { return };
+        if tabs.iter().any(|t| is_mark(t) && t.align == TabAlign::Left) {
+            p.props.page_break_before = Some(false);
         }
-        p.props.tabs = p.props.tabs.take().filter(|t| !t.is_empty());
+        if let Some(letters) = letters_marked(tabs.iter().map(|t| (t.align, t.pos)))
+            && p.props.drop_cap.is_some()
+        {
+            // As large as their lines, whatever size they have in the text.
+            let mut own = DropCapLetter { letters: MAX_LETTERS, size: 0.0, line: 0.0, raise: 0.0, others: Vec::new() };
+            own.letters = match letters {
+                0 => p.drop_cap_letters(Some(&own)).and_then(|(_, n)| u8::try_from(n).ok()).unwrap_or(1),
+                letters => letters,
+            };
+            p.props.drop_cap_letter = Some(own).filter(|own| own.letters > 1);
+        }
+        tabs.retain(|t| !is_mark(t));
+        p.props.tabs = Some(tabs).filter(|t| !t.is_empty());
     });
 }
 
@@ -338,7 +380,12 @@ pub(super) fn mark(doc: Cow<Document>) -> Document {
         let num = p.props.numbering.as_ref().filter(|_| stops)?;
         numbering.level(num.num, num.level).map(|level| (level.indent, level.hanging))
     };
-    let wanted = |p: &Paragraph| breaks(p) || lines(p) || list(p).is_some();
+    // How many letters its drop cap has. (A file can count a space and what is behind it too.)
+    let letters = |p: &Paragraph| {
+        let own = p.props.drop_cap_letter.as_ref().filter(|own| own.letters > 1 && p.props.drop_cap.is_some_and(|lines| lines > 1))?;
+        letters_mark(own.letters.min(MAX_LETTERS))
+    };
+    let wanted = |p: &Paragraph| breaks(p) || lines(p) || list(p).is_some() || letters(p).is_some();
     let mut out = doc.into_owned();
     super::lists::mark(&mut out);
     change_paragraphs(&mut out, &wanted, &|p| {
@@ -352,6 +399,9 @@ pub(super) fn mark(doc: Cow<Document>) -> Document {
         }
         if breaks(p) {
             p.props.tabs.get_or_insert_default().push(TabStop { pos: MARK, align: TabAlign::Left, leader: TabLeader::None });
+        }
+        if let Some(mark) = letters(p) {
+            p.props.tabs.get_or_insert_default().extend(mark);
         }
     });
     out
@@ -386,7 +436,8 @@ struct Written {
     tag: Range<usize>,
     props: Option<Range<usize>>,
     stops: Option<Range<usize>>,
-    marks: Vec<Range<usize>>,
+    drop_cap: Option<Range<usize>>,
+    marks: Vec<(Range<usize>, TabAlign, f32)>,
     /// The tab stops that are no [`MARK`]s.
     others: usize,
 }
@@ -436,13 +487,18 @@ fn dress(xml: &str, doc: &Document, places: &Places) -> Option<String> {
                     }
                     ("style:paragraph-properties", Some(style)) => style.props = Some(at),
                     ("style:tab-stops", Some(style)) => style.stops = Some(at),
-                    ("style:tab-stop", Some(style)) => {
-                        if attrs.length("style:position").is_some_and(|v| v > MARKS_FROM) {
-                            style.marks.push(at);
-                        } else {
-                            style.others += 1;
+                    ("style:tab-stop", Some(style)) => match attrs.length("style:position").filter(|v| *v > MARKS_FROM) {
+                        Some(pos) => {
+                            let align = match attrs.get("style:type") {
+                                Some("center") => TabAlign::Center,
+                                Some("right") => TabAlign::Right,
+                                _ => TabAlign::Left,
+                            };
+                            style.marks.push((at, align, pos));
                         }
-                    }
+                        None => style.others += 1,
+                    },
+                    ("style:drop-cap", Some(style)) => style.drop_cap = Some(at),
                     _ => {}
                 }
             }
@@ -480,10 +536,15 @@ impl Written {
         if self.marks.is_empty() {
             return;
         }
-        part.set_attr(&props, "fo:break-before", "auto");
+        if self.marks.iter().any(|(_, align, _)| *align == TabAlign::Left) {
+            part.set_attr(&props, "fo:break-before", "auto");
+        }
+        if let (Some(cap), Some(letters)) = (&self.drop_cap, letters_marked(self.marks.iter().map(|(_, align, pos)| (*align, *pos)))) {
+            part.set_attr(cap, "style:length", &letters.to_string());
+        }
         match self.stops {
             Some(stops) if self.others == 0 => part.replace(stops, String::new()),
-            _ => self.marks.into_iter().for_each(|mark| part.replace(mark, String::new())),
+            _ => self.marks.into_iter().for_each(|(mark, ..)| part.replace(mark, String::new())),
         }
     }
 }
@@ -550,7 +611,7 @@ fn line_of(line: &Border) -> String {
     format!("{:.2}pt {style} #{r:02x}{g:02x}{b:02x}", (line.width * times).clamp(0.05, 36.0))
 }
 
-fn stop_of(stop: &TabStop) -> Option<String> {
+pub(super) fn stop_of(stop: &TabStop) -> Option<String> {
     let kind = match stop.align {
         TabAlign::Left => "",
         TabAlign::Center => " style:type=\"center\"",
