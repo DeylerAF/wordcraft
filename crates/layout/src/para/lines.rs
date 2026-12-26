@@ -898,13 +898,17 @@ impl<'e> Breaker<'e> {
         let dx = if rp.drop_cap_margin { in_margin } else { dw.min(lead) };
         // Toward the start edge: left, or right (and from the letter's right edge) when mirrored.
         let dx = if self.rtl_para { pl.drop_cap_w - dx } else { dx };
+        // Letters that run the other way than the paragraph are not at the edge that its line starts from.
+        let edges = l0.vis.iter().map(|v| if self.rtl_para { v.x + v.w } else { v.x });
+        let start = edges.reduce(if self.rtl_para { f32::max } else { f32::min });
         if short {
             self.top = self.top.max(l0.top + l0.height * dl as f32);
         }
-        for c in pl.clusters.get(..nc).unwrap_or(&[]).to_vec() {
+        for (k, c) in pl.clusters.get(..nc).unwrap_or(&[]).to_vec().into_iter().enumerate() {
+            let aside = start.zip(l0.cl_left(k)).map_or(0.0, |(start, at)| start - at);
             for g in pl.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
                 g.dy -= dy;
-                g.dx -= dx;
+                g.dx -= dx - aside;
             }
         }
     }

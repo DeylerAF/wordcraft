@@ -8,6 +8,7 @@
 use std::ops::Range;
 
 use crate::CharProps;
+use crate::bidi::is_complex_script;
 use crate::para::{OBJ, Run};
 use crate::props::{DropCapLetter, LineSpacing, OtherLetters};
 use crate::{Document, Paragraph};
@@ -33,9 +34,12 @@ pub struct LettersAlike<'a> {
     pub in_font: bool,
 }
 
-/// The size and the place of letters in a frame: `None` as size where only the style says one.
-fn stand(p: &CharProps) -> (Option<f32>, f32) {
-    (p.size.filter(|size| size.is_finite() && *size > 0.0), p.position.filter(|p| p.is_finite()).unwrap_or(0.0))
+/// The size and the place of `letters` in a frame: `None` as size where only the style says one. Those of a
+/// complex script have the size that a look has for them.
+fn stand(letters: &str, p: &CharProps) -> (Option<f32>, f32) {
+    let complex = p.rtl == Some(true) || p.cs == Some(true) || letters.chars().any(is_complex_script);
+    let size = if complex { p.size_cs.or(p.size) } else { p.size };
+    (size.filter(|size| size.is_finite() && *size > 0.0), p.position.filter(|p| p.is_finite()).unwrap_or(0.0))
 }
 
 impl Paragraph {
@@ -82,8 +86,12 @@ impl Paragraph {
         let Some(end) = self.text.char_indices().nth(letters).map(|(i, _)| i) else { return };
         let Some(letter_count) = u8::try_from(letters).ok().filter(|n| (1..=MOST).contains(&usize::from(*n))) else { return };
         let text = stands(self.props_of_char(end));
-        let own: Vec<(Range<usize>, (Option<f32>, f32))> =
-            self.run_ranges().take_while(|(run, _)| run.start < end).map(|(run, props)| (run.start..run.end.min(end), stand(props))).collect();
+        let own: Vec<(Range<usize>, (Option<f32>, f32))> = self
+            .run_ranges()
+            .take_while(|(run, _)| run.start < end)
+            .map(|(run, props)| (run.start..run.end.min(end), props))
+            .map(|(range, props)| (range.clone(), stand(self.text.get(range).unwrap_or(""), props)))
+            .collect();
         let largest = own.iter().filter(|(_, (size, _))| size.is_some()).map(|(_, own)| *own).reduce(|a, b| if b.0 > a.0 { b } else { a });
         let mut others: Vec<OtherLetters> = Vec::new();
         for (range, (size, raise)) in own.into_iter().filter(|(_, own)| largest.is_some_and(|largest| *own != largest)) {
@@ -118,16 +126,15 @@ impl Paragraph {
         if self.props.drop_cap.unwrap_or(0) == 0 {
             return;
         }
-        let Some(own) = self.runs.first().map(stands) else { return };
-        let large = self.runs.iter().take_while(|r| stands(r) == own).count();
-        let (Some(size), Some(text)) = (own.0.filter(|size| size.is_finite() && *size > 0.0), self.runs.get(large).map(stands)) else { return };
+        let Some(first) = self.runs.first() else { return };
+        let large = self.runs.iter().take_while(|r| stands(r) == stands(first)).count();
         let len: usize = self.runs.iter().take(large).map(|r| r.len).sum();
-        let letters = self.text.get(..len).map_or(0, |t| t.chars().count());
-        let Some(letters) = u8::try_from(letters).ok().filter(|n| (1..=MOST).contains(&usize::from(*n))) else { return };
+        let letters = self.text.get(..len).unwrap_or("");
+        let ((Some(size), raise), Some(text)) = (stand(letters, &first.props), self.runs.get(large).map(stands)) else { return };
+        let Some(letters) = u8::try_from(letters.chars().count()).ok().filter(|n| (1..=MOST).contains(&usize::from(*n))) else { return };
         for run in self.runs.iter_mut().take(large) {
             (run.props.size, run.props.size_cs, run.props.position, run.props.spacing) = text;
         }
-        let raise = own.2.filter(|p| p.is_finite()).unwrap_or(0.0);
         self.props.drop_cap_letter = Some(DropCapLetter { letters, size, line: 0.0, raise, others: Vec::new() });
         self.normalize();
         self.touch();
@@ -146,7 +153,8 @@ impl Document {
         if look.drop_cap == 0 || len == 0 || len >= p.text.len() {
             return None;
         }
-        let size = self.styles.resolve_char(p.props.style.as_deref(), &p.runs.first()?.props).size;
+        let text = self.styles.resolve_char(p.props.style.as_deref(), &p.runs.first()?.props);
+        let size = if letters.iter().any(|c| text.uses_complex(*c)) { text.size_cs } else { text.size };
         let line = match look.line_spacing {
             LineSpacing::Multiple(lines) => size * LINE * lines,
             LineSpacing::AtLeast(points) => points.max(size * LINE),
@@ -305,6 +313,39 @@ mod tests {
         };
         assert_eq!(sizes("\u{201c}nce upon"), [("\u{201c}".to_string(), Some(20.0)), ("n".to_string(), Some(40.0)), ("c".to_string(), None)]);
         assert_eq!(sizes("And so"), [("A".to_string(), None), ("n".to_string(), Some(40.0)), ("d".to_string(), None)]);
+    }
+
+    #[test]
+    fn letters_of_a_complex_script_have_the_size_that_a_look_has_for_them() {
+        // (The letters, their look, the size of the drop cap and of a smaller one in it.)
+        let look = |size, size_cs| CharProps { size, size_cs, ..Default::default() };
+        let of = |pieces: &[(&str, CharProps)]| {
+            let mut p = Paragraph::new();
+            for (text, props) in pieces {
+                p.append(Paragraph::with_text(text, props.clone()));
+            }
+            p.append(Paragraph::with_text("\u{5dc}\u{5d5}\u{5dd}", look(Some(11.0), Some(14.0))));
+            p.props.drop_cap = Some(3);
+            p
+        };
+        let two = [("\u{ab}", CharProps { rtl: Some(true), ..look(Some(11.0), Some(30.0)) }), ("\u{5e9}", look(Some(11.0), Some(57.5)))];
+        let mut p = of(&two);
+        p.settle_drop_cap_of(2);
+        let own = p.props.drop_cap_letter.clone().unwrap();
+        assert_eq!((own.size, own.others.first().map(|other| other.size)), (57.5, Some(Some(30.0))));
+        assert_eq!((p.props_at(0).size, p.props_at(0).size_cs), (Some(11.0), Some(14.0)), "the letters are the text's");
+        let mut one = of(&two[1..]);
+        one.settle_drop_cap();
+        assert_eq!(one.props.drop_cap_letter.map(|own| own.size), Some(57.5));
+        // Without one for them they have that of the others.
+        let mut plain = of(&[("\u{5e9}", look(Some(57.5), None))]);
+        plain.settle_drop_cap();
+        assert_eq!(plain.props.drop_cap_letter.map(|own| own.size), Some(57.5));
+        // As high as their lines, it is the size of the text of their script that counts.
+        let mut lines = Paragraph::with_text("\u{5e9}\u{5dc}\u{5d5}\u{5dd}", look(Some(11.0), Some(28.0)));
+        lines.props.drop_cap = Some(3);
+        let (_, own) = Document::new().drop_cap_letter(&lines).unwrap();
+        assert!(own.size > 28.0 * 3.0, "{own:?}");
     }
 
     #[test]

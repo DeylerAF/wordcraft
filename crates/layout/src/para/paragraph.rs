@@ -334,15 +334,22 @@ impl<'a> Shaped<'a> {
                 big.font_ea = Some(f.clone());
                 big.font_ea_theme = None;
             }
+            // Those of a complex script are drawn in the font and the size that a look has for them.
+            let complex = letters.chars().any(|c| rc.uses_complex(c));
+            let shown = |look: &ResolvedChar| if complex { look.complex() } else { look.clone() };
             big.size = match (piece.other, own) {
                 (Some(other), _) => match other.size.filter(|size| size.is_finite() && *size > 0.0) {
                     Some(size) => size.clamp(1.0, 1638.0),
-                    None => cx.res.char(&CharProps { size: None, size_cs: None, ..props.clone() }).size,
+                    None => shown(&cx.res.char(&CharProps { size: None, size_cs: None, ..props.clone() })).size,
                 },
                 (None, Some(own)) if own.size > 0.0 => own.size.clamp(1.0, 1638.0),
-                // `clamp` would panic here when the text itself is larger than 1000 pt.
-                _ => self.drop_cap_size(rp, rc, &big).min(1000.0).max(rc.size),
+                _ => {
+                    let text = Arc::new(shown(rc));
+                    // `clamp` would panic here when the text itself is larger than 1000 pt.
+                    self.drop_cap_size(rp, &text, &shown(&big)).min(1000.0).max(text.size)
+                }
             };
+            big.size_cs = big.size;
             // How much higher than the largest ones they stand.
             let raise = piece.other.zip(own).map_or(0.0, |(other, own)| other.raise - own.raise);
             self.hang_letters(letters, piece.range.start, &Arc::new(big), rtl, if raise.is_finite() { raise } else { 0.0 });

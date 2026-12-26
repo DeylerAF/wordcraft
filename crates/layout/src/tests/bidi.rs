@@ -1004,3 +1004,55 @@ fn scripts_that_join_their_letters_are_told_apart() {
         assert!(!joins_cursively(c), "{c:?}");
     }
 }
+
+/// A paragraph of `text` with a drop cap of `letters` characters.
+fn dropped(text: &str, rtl: bool, letters: u8) -> std::sync::Arc<ParaLayout> {
+    let mut d = doc_of(&[(text, rtl)]);
+    let at = Pos::body(0, 0);
+    let own = wordcraft_doc::props::DropCapLetter { letters, size: 57.5, line: 0.0, raise: 0.0, others: Vec::new() };
+    d.format_paragraphs(&at, &at, &|p: &mut ParaProps| (p.drop_cap, p.drop_cap_letter) = (Some(3), Some(own.clone()))).unwrap();
+    let l = lay(&d);
+    l.pages[0].items.iter().find_map(|i| if let Placed::Lines { para, .. } = i { Some(para.clone()) } else { None }).unwrap()
+}
+
+/// Letters of a complex script are drawn in the font and the size that a look has for those: a drop cap is as large in them.
+#[test]
+fn a_drop_cap_of_a_complex_script_is_as_large_as_it_is_to_be() {
+    crate::test_fonts();
+    let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5dc}\u{5db}\u{5dc} \u{5d4}\u{5e7}\u{5d5}\u{5e8}\u{5d0}\u{5d9}\u{5dd} ".repeat(20);
+    for rtl in [true, false] {
+        let pl = dropped(&text, rtl, 1);
+        let size = |k: usize| pl.styles[pl.clusters[k].style as usize].size;
+        assert_eq!((size(0), pl.drop_cap_in_file().unwrap().0), (57.5, 57.5), "{rtl}");
+        assert!(size(1) < 20.0 && pl.drop_cap_w > 20.0, "{rtl}: {} {}", size(1), pl.drop_cap_w);
+        // Its own size, where nothing says one: from the first line's letters to the feet of the last one.
+        let mut d = doc_of(&[(&text, rtl)]);
+        let at = Pos::body(0, 0);
+        d.format_paragraphs(&at, &at, &|p: &mut ParaProps| p.drop_cap = Some(3)).unwrap();
+        let l = lay(&d);
+        let (pl, _) = first_line(&l, 0);
+        assert!(pl.drop_cap_in_file().unwrap().0 > size(1) * 2.5, "{rtl}");
+    }
+}
+
+/// A drop cap hangs at the edge its paragraph starts from, whichever way its letters run.
+#[test]
+fn a_drop_cap_hangs_where_its_paragraph_starts() {
+    crate::test_fonts();
+    let (hebrew, latin) = ("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5dc}\u{5db}\u{5dc} ".repeat(90), "Once upon a time ".repeat(40));
+    for (text, letter) in [(&hebrew, "Hebrew"), (&latin, "Latin")] {
+        for rtl in [false, true] {
+            let pl = dropped(text, rtl, 1);
+            // The last line is as wide as the paragraph: it is not beside the letter.
+            let (line, wide) = (&pl.lines[0], pl.lines.last().unwrap());
+            let left = line.cl_left(0).unwrap() + pl.glyphs[pl.clusters[0].g0 as usize].dx;
+            let told = if rtl { wide.right - pl.drop_cap_w } else { wide.left };
+            assert!(pl.lines.len() > 3 && (line.right - line.left) < (wide.right - wide.left), "{letter}, right to left {rtl}");
+            assert!((left - told).abs() < 1.0, "{letter}, right to left {rtl}: {left} for {told}");
+            // The text of its lines is beside it.
+            let text = line.vis.iter().skip(1).map(|v| (v.x, v.x + v.w)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
+            let (from, to) = text.unwrap_or((line.xs[1], line.xs.last().copied().unwrap()));
+            assert!(if rtl { to <= left + 1.0 } else { from >= left + pl.drop_cap_w - 1.0 }, "{letter}, {rtl}: {from}..{to} beside {left}");
+        }
+    }
+}

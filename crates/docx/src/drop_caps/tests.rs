@@ -162,6 +162,32 @@ fn letters_of_several_looks_keep_each_its_own() {
     }
 }
 
+/// Letters of a complex script have the size that a look has for those, alone and beside one of another size.
+#[test]
+fn letters_of_a_complex_script_keep_their_size() {
+    let run = |text: &str, look: &str| format!("<w:r><w:rPr>{look}</w:rPr><w:t>{text}</w:t></w:r>");
+    let text = run("\u{5dc}\u{5d5}\u{5dd} \u{5dc}\u{5db}\u{5dc}", "<w:rtl/>");
+    let (large, small) = (r#"<w:szCs w:val="115"/><w:rtl/>"#, r#"<w:szCs w:val="60"/><w:rtl/>"#);
+    let of_both = r#"<w:sz w:val="115"/><w:szCs w:val="115"/>"#;
+    let cases = [
+        (run("\u{5e9}", large), vec![("\u{5e9}", "115")]),
+        (run("\u{5e9}", of_both), vec![("\u{5e9}", "115")]),
+        (run("\u{ab}", small) + &run("\u{5e9}", large), vec![("\u{ab}", "60"), ("\u{5e9}", "115")]),
+    ];
+    for (letters, sizes) in cases {
+        let mut bytes = framed(&letters, &text);
+        for copy in ["a copy", "a copy of the copy"] {
+            bytes = crate::write(&crate::read(&bytes).unwrap()).unwrap();
+            let root = markup(&bytes, "word/document.xml");
+            let p = root.find_all("w:p").find(|p| p.find("w:framePr").is_some()).unwrap();
+            let size = |run: &El, name: &str| run.find(name).and_then(|e| e.attr("w:val")).map(str::to_string);
+            let of = |run: &El| (run.find("w:t").unwrap().text().into_owned(), size(run, "w:szCs"), size(run, "w:sz"));
+            let told: Vec<_> = sizes.iter().map(|(text, size)| (text.to_string(), Some(size.to_string()), Some(size.to_string()))).collect();
+            assert_eq!(p.find_all("w:r").map(of).collect::<Vec<_>>(), told, "{copy} of {letters}");
+        }
+    }
+}
+
 /// What a look was before a tracked change is the last thing in it.
 #[test]
 fn the_look_of_a_letter_has_its_parts_in_their_order() {
