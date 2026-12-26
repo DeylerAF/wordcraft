@@ -6,6 +6,7 @@ use std::sync::Arc;
 use craft_flow::{self as model, FBlock, Flow, Fmt, Inline, Kind, Meta, Para, RevMark};
 use craft_wordmodel::{Align, Block, Blocks, Document, InlineObject, Rgb};
 
+mod drop_caps;
 mod fields;
 mod ours;
 mod shapes;

@@ -56,13 +56,15 @@ impl Reader {
                     ..std::mem::take(&mut paragraph.props)
                 };
                 let line = letter.props.line_spacing;
+                // The frame's letters are all of its text, whatever size they say.
+                let letters = letter.text.chars().count();
                 let mut whole = *letter;
                 for run in &mut whole.runs {
                     run.props.font = None;
                 }
                 whole.append(paragraph);
                 whole.props = props;
-                whole.settle_drop_cap();
+                whole.settle_drop_cap_of(letters);
                 if let (Some(own), Some(LineSpacing::Exactly(height))) = (&mut whole.props.drop_cap_letter, line) {
                     own.line = height;
                 }
