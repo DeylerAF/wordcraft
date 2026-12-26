@@ -180,6 +180,8 @@ impl<'a> Source<'a> {
             end = own.map(|(_, end)| *end).filter(|end| !end.is_empty()).unwrap_or(end);
             match (place, own) {
                 (Place::Same(at), Some((line, _))) => put(line, raw.get(at).copied()),
+                // The breaks inside a line that had them as vertical tabs stay so.
+                (_, Some((own, _))) if own.contains('\u{000B}') => put(&line.replace('\n', "\u{000B}"), None),
                 _ => put(&line.replace('\n', end), None),
             }
         }

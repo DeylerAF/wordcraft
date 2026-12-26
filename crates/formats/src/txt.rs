@@ -464,6 +464,8 @@ mod tests {
         assert_eq!(after(b"One\nTwo", |lines| lines[0] = "1\n2".into()), b"1\n2\nTwo");
         assert_eq!(after(b"One\r\nTwo", |lines| lines[0] = "1\n2".into()), b"1\r\n2\r\nTwo");
         assert_eq!(after(b"A\x0BB\nC\n", |lines| lines[1] = "D".into()), b"A\x0BB\nD\n");
+        // Where the file has them as vertical tabs, they stay so.
+        assert_eq!(after(b"A\x0BB\nC\n", |lines| lines[0] = "A\nBb\nE".into()), b"A\x0BBb\x0BE\nC\n");
     }
 
     /// Whatever the file: one changed line changes nothing else.
