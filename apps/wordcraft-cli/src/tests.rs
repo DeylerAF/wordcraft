@@ -658,6 +658,14 @@ fn text_prints_page_and_column_breaks_as_line_ends() {
     assert_eq!(listed_text(&doc).unwrap(), "A\nB\nC\nD");
 }
 
+/// What a text file writes for itself (its encoding, its line ends, the codes of a terminal) is not printed.
+#[test]
+fn text_of_a_text_file_is_printed_in_utf_8() {
+    let file: Vec<u8> = "\u{FEFF}día\r\x1b[31mrojo".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let doc = wordcraft_engine::io::open_bytes("wide.txt", &file).unwrap();
+    assert_eq!(listed_text(&doc).unwrap(), "día\n[31mrojo");
+}
+
 /// A page break that starts a line follows a line end already, so it prints no extra blank line.
 #[test]
 fn text_prints_a_page_break_at_a_line_start_without_a_blank_line() {

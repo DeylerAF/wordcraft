@@ -129,7 +129,7 @@ pub fn import(ext: &str, bytes: &[u8]) -> Option<Result<Document, String>> {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let r: Result<Document, String> = match ext.as_str() {
         "txt" | "text" => Ok(txt::import(bytes)),
-        "md" | "markdown" => markdown::import(&txt::decode(bytes)),
+        "md" | "markdown" => markdown::import(&txt::decode(bytes)).map(|doc| markdown_file(doc, bytes)),
         "html" | "htm" | "xhtml" => html::import_page(&html::decode(bytes), &|_| None),
         "mht" | "mhtml" => mht::import(bytes),
         "rtf" => rtf::import(bytes),
@@ -153,7 +153,7 @@ pub fn import_on(ext: &str, bytes: &[u8], page: &wordcraft_doc::SectionProps) ->
         "odt" | "ott" => return Some(odt::import_on(bytes, page)),
         "fodt" => return Some(odt::import_flat_on(bytes, page)),
         "txt" | "text" => Ok(txt::import_on(bytes, page)),
-        "md" | "markdown" => markdown::import_on(&txt::decode(bytes), page),
+        "md" | "markdown" => markdown::import_on(&txt::decode(bytes), page).map(|doc| markdown_file(doc, bytes)),
         "html" | "htm" | "xhtml" => html::import_on(&html::decode(bytes), &|_| None, page),
         "mht" | "mhtml" => mht::import_on(bytes, page),
         _ => return import(&ext, bytes),
@@ -164,13 +164,28 @@ pub fn import_on(ext: &str, bytes: &[u8], page: &wordcraft_doc::SectionProps) ->
     Some(doc)
 }
 
+/// The name of Markdown in what a document keeps of its file.
+const MARKDOWN: &str = "md";
+
+/// `doc` with the Markdown file it was read from.
+fn markdown_file(mut doc: Document, bytes: &[u8]) -> Document {
+    txt::keep(&mut doc, MARKDOWN, bytes);
+    doc
+}
+
 /// Export `doc` in the format named by `ext`. `None` = not our format.
 pub fn export(ext: &str, doc: &Document) -> Option<Result<Vec<u8>, String>> {
+    export_with(ext, doc, &ExportOptions::default())
+}
+
+/// [`export`] with options.
+pub fn export_with(ext: &str, doc: &Document, opts: &ExportOptions) -> Option<Result<Vec<u8>, String>> {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    let notes = if opts.comments { comments::notes(doc) } else { Vec::new() };
     let out: Result<Vec<u8>, String> = match ext.as_str() {
-        "txt" | "text" => Ok(txt::export(doc)),
-        "md" | "markdown" => markdown::export(doc).map(String::into_bytes),
-        "html" | "htm" | "xhtml" => html::export(doc).map(String::into_bytes),
+        "txt" | "text" => txt::export_with(doc, &comments::text(&notes)),
+        "md" | "markdown" => markdown::export(doc).map(|text| txt::as_the_file(text + &comments::markdown(&notes), doc, MARKDOWN)),
+        "html" | "htm" | "xhtml" => html::export(doc).map(|page| comments::in_page(page, &notes).into_bytes()),
         "rtf" => rtf::export(doc).map(String::into_bytes),
         "odt" => odt::export(doc),
         "ott" => odt::export_template(doc),
@@ -188,16 +203,6 @@ pub struct ExportOptions {
     /// each, the text it comments on, what it says, its replies). Other formats keep comments
     /// their own way or not at all.
     pub comments: bool,
-}
-
-/// [`export`] with options.
-pub fn export_with(ext: &str, doc: &Document, opts: &ExportOptions) -> Option<Result<Vec<u8>, String>> {
-    let out = export(ext, doc)?;
-    if !opts.comments {
-        return Some(out);
-    }
-    let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    Some(out.map(|bytes| comments::append(&ext, doc, bytes)))
 }
 
 #[cfg(test)]

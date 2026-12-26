@@ -144,10 +144,44 @@ fn txt_open_decodes_windows_1252_and_unmarked_utf16() {
 #[test]
 fn txt_save_writes_list_labels() {
     // #434: list paragraphs keep their bullet or number and a tab in plain text.
+    let end = wordcraft_formats::txt::LINE_END;
     let doc = crate::io::open_bytes("l.md", b"- alpha\n- beta\n\n1. first\n2. second\n").unwrap();
-    assert_eq!(crate::io::save_bytes("l.txt", &doc).unwrap(), "•\talpha\r\n•\tbeta\r\n1.\tfirst\r\n2.\tsecond".as_bytes());
+    assert_eq!(crate::io::save_bytes("l.txt", &doc).unwrap(), ["•\talpha", "•\tbeta", "1.\tfirst", "2.\tsecond"].join(end).as_bytes());
     let plain = crate::io::open_bytes("p.md", b"alpha\n\nbeta\n").unwrap();
-    assert_eq!(crate::io::save_bytes("p.txt", &plain).unwrap(), b"alpha\r\nbeta");
+    assert_eq!(crate::io::save_bytes("p.txt", &plain).unwrap(), ["alpha", "beta"].join(end).as_bytes());
+}
+
+/// A text file that was changed in one place is changed in that place only: its other lines, what ends them
+/// and its encoding stay.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_edited_text_file_keeps_its_lines_and_its_encoding() {
+    let dir = std::env::temp_dir().join(format!("wordcraft-engine-text-form-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = |text: &str| encoding_rs::WINDOWS_1252.encode(text).0.into_owned();
+    let files: [(&str, Vec<u8>, Vec<u8>); 5] = [
+        ("unix.txt", b"We meet\non Monday.\n".to_vec(), b"New: We meet\non Monday.\n".to_vec()),
+        ("dos.txt", b"We meet\r\non Monday.\r\n".to_vec(), b"New: We meet\r\non Monday.\r\n".to_vec()),
+        ("old.txt", old("Reunión\r\nel año\r\n"), old("New: Reunión\r\nel año\r\n")),
+        ("dos.md", b"We meet\r\n\r\non Monday.\r\n".to_vec(), b"New: We meet\r\n\r\non Monday.\r\n".to_vec()),
+        ("old.md", old("Reunión\r\n\r\nel año\r\n"), old("New: Reunión\r\n\r\nel año\r\n")),
+    ];
+    for (name, before, after) in files {
+        let path = dir.join(name);
+        std::fs::write(&path, &before).unwrap();
+        let mut s = s();
+        run(&mut s, "file.open", json!({"path": path.to_string_lossy()}));
+        run(&mut s, "file.save", json!({}));
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{name}: saved with no change");
+        run(&mut s, "text.insert", json!({"text": "New: "}));
+        run(&mut s, "file.save", json!({}));
+        assert_eq!(std::fs::read(&path).unwrap(), after, "{name}: saved with one");
+        run(&mut s, "edit.undo", json!({}));
+        run(&mut s, "file.save", json!({}));
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{name}: and with it taken back");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

@@ -92,8 +92,11 @@ fn region_from(
 
 /// The body text for `text`: the plain-text export, so list items keep their bullet or number label.
 /// A page or column break prints as a line end, not as the control character a saved file holds.
+/// The encoding of the text file it was read from is for that file only.
 fn listed_text(doc: &wordcraft_doc::Document) -> std::result::Result<String, String> {
-    let bytes = wordcraft_engine::io::save_bytes("out.txt", doc)?;
+    let mut doc = doc.clone();
+    doc.kept.clear();
+    let bytes = wordcraft_engine::io::save_bytes("out.txt", &doc)?;
     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
     // A form feed that starts a line follows a line end already (or starts the text), so it adds none.
     let text = text.strip_prefix('\u{000C}').unwrap_or(&text).replace("\n\u{000C}", "\n");

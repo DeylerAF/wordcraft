@@ -330,6 +330,7 @@ fn parse_with_lines(current: &Document, text: &str) -> Result<(Document, Vec<usi
     let (mut doc, lines) = wordcraft_formats::markdown::import_on_with_lines(text, &current.last_section)
         .map_err(|e| CmdError::Failed(format!("the Markdown cannot be read: {e}")))?;
     doc.ensure_nonempty();
+    doc.kept = current.kept.clone();
     doc.settings = current.settings.clone();
     doc.core = current.core.clone();
     Arc::make_mut(&mut doc.styles).default_chr.lang = current.styles.default_chr.lang.clone();

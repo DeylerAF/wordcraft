@@ -74,6 +74,9 @@ pub struct KeptXml {
     pub order: Vec<String>,
     /// Files of the package kept definitions refer to (a style's fill picture), by path.
     pub files: BTreeMap<String, Arc<Vec<u8>>>,
+    /// The whole file, for a format that is only text: its writer takes the encoding, the line ends and
+    /// the lines nobody changed from it.
+    pub file: Option<Arc<Vec<u8>>>,
     /// The document's style definitions' [`styles_fingerprint`] when read: while it is the
     /// same, the file's own style definitions can be written as they were.
     pub styles_fp: Option<u64>,

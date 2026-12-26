@@ -151,14 +151,21 @@ fn assert_same(b: &[u8]) {
     let head: Vec<u8> = b.iter().take(24).copied().collect();
     assert_eq!(is_text(b), super::is_text(b), "is_text {head:02x?}");
     assert_eq!(legacy(b), super::legacy(b), "legacy {head:02x?}");
-    assert_eq!(decode(b), super::decode(b), "decode {head:02x?}");
+    assert_eq!(decode(b), craft_mime::detect::decode(b), "decode {head:02x?}");
+    if super::broken_utf8(b).is_none() {
+        assert_eq!(decode(b), super::decode(b), "decode {head:02x?}");
+    }
 }
 
 #[test]
 fn shared_detect_matches_the_old_local_copies() {
+    let mut broken = Vec::new();
     for b in samples() {
         assert_same(&b);
+        broken.extend(super::broken_utf8(&b));
     }
+    // The one that is not read as it was: megabytes of UTF-8 and one more byte.
+    assert_eq!(broken, ["héllo wörld ".repeat((2 << 20) / 13) + "\u{FFFD}"]);
 }
 
 #[test]

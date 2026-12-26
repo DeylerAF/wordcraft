@@ -118,34 +118,13 @@ pub fn notes(doc: &Document) -> Vec<Note> {
     out
 }
 
-/// `bytes` (a copy in format `ext`) with the comments written at its end.
-pub fn append(ext: &str, doc: &Document, bytes: Vec<u8>) -> Vec<u8> {
-    let notes = notes(doc);
-    if notes.is_empty() {
-        return bytes;
+/// `page` (an HTML copy) with the comments at its end.
+pub(crate) fn in_page(mut page: String, notes: &[Note]) -> String {
+    if !notes.is_empty() {
+        let at = page.rfind("</body>").unwrap_or(page.len());
+        page.insert_str(at, &html(notes));
     }
-    match ext {
-        "html" | "htm" | "xhtml" => {
-            let mut s = match String::from_utf8(bytes) {
-                Ok(s) => s,
-                Err(e) => return e.into_bytes(),
-            };
-            let at = s.rfind("</body>").unwrap_or(s.len());
-            s.insert_str(at, &html(&notes));
-            s.into_bytes()
-        }
-        "md" | "markdown" => {
-            let mut s = bytes;
-            s.extend_from_slice(markdown(&notes).as_bytes());
-            s
-        }
-        "txt" | "text" => {
-            let mut s = bytes;
-            s.extend_from_slice(text(&notes).as_bytes());
-            s
-        }
-        _ => bytes,
-    }
+    page
 }
 
 fn html(notes: &[Note]) -> String {
@@ -170,8 +149,12 @@ fn html(notes: &[Note]) -> String {
     s
 }
 
-fn markdown(notes: &[Note]) -> String {
+/// What a Markdown copy says after its text.
+pub(crate) fn markdown(notes: &[Note]) -> String {
     use crate::markdown::escape;
+    if notes.is_empty() {
+        return String::new();
+    }
     let mut s = String::from("\n\n## Comments\n\n");
     for (i, n) in notes.iter().enumerate() {
         s.push_str(&format!("{}. **{}**", i + 1, escape(&n.author)));
@@ -186,16 +169,20 @@ fn markdown(notes: &[Note]) -> String {
     s
 }
 
-fn text(notes: &[Note]) -> String {
-    let mut s = String::from("\r\n\r\nComments\r\n");
+/// What a plain text copy says after its text, with `\n` between its lines.
+pub(crate) fn text(notes: &[Note]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("\n\nComments\n");
     for (i, n) in notes.iter().enumerate() {
-        s.push_str(&format!("\r\n[{}] {}", i + 1, n.author));
+        s.push_str(&format!("\n[{}] {}", i + 1, n.author));
         if !n.quote.is_empty() {
             s.push_str(&format!(" on “{}”", n.quote));
         }
-        s.push_str(&format!(": {}\r\n", n.text));
+        s.push_str(&format!(": {}\n", n.text));
         for (a, t) in &n.replies {
-            s.push_str(&format!("    {a}: {t}\r\n"));
+            s.push_str(&format!("    {a}: {t}\n"));
         }
     }
     s

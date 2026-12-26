@@ -614,7 +614,7 @@ fn txt_export_keeps_list_labels() {
     p.props.numbering = Some(wordcraft_doc::props::NumRef { num: bul, level: 0 });
     d.body = vec![para_block(p), para_block(Paragraph::with_text("plain", CharProps::default()))];
     let out = String::from_utf8(export("txt", &d).unwrap().unwrap()).unwrap();
-    let mut lines = out.split("\r\n");
+    let mut lines = out.split(crate::txt::LINE_END);
     assert!(lines.next().is_some_and(|l| l.contains("alpha") && !l.starts_with("alpha")), "{out:?}");
     assert_eq!(lines.next(), Some("plain"));
 }
@@ -1528,8 +1528,9 @@ fn add_note(d: &mut Document, at: usize, kind: wordcraft_doc::para::NoteKind, cu
     d.insert_object(&wordcraft_doc::Pos::body(0, at), InlineObject::NoteRef { kind, id, custom: custom.into() }, &Default::default()).unwrap();
 }
 
+/// Its plain text, with `\n` between the lines.
 fn txt_of(d: &Document) -> String {
-    String::from_utf8(export("txt", d).unwrap().unwrap()).unwrap()
+    String::from_utf8(export("txt", d).unwrap().unwrap()).unwrap().replace(crate::txt::LINE_END, "\n")
 }
 
 /// #3272: plain text kept neither the reference mark of a footnote or endnote nor its text.
@@ -1539,10 +1540,10 @@ fn plain_text_keeps_footnotes_and_endnotes() {
     let para = |t: &str| Paragraph::with_text(t, CharProps::default());
     let mut d = Document::from_text("Main sentence.");
     add_note(&mut d, 14, NoteKind::Footnote, "", vec![para("Note text."), para("More.")]);
-    assert_eq!(txt_of(&d), "Main sentence.[1]\r\n\r\n[1] Note text. More.");
+    assert_eq!(txt_of(&d), "Main sentence.[1]\n\n[1] Note text. More.");
     add_note(&mut d, 4, NoteKind::Footnote, "*", vec![para("Custom.")]);
     add_note(&mut d, 0, NoteKind::Endnote, "", vec![para("End text.")]);
-    assert_eq!(txt_of(&d), "[1]Main[*] sentence.[3]\r\n\r\n[1] End text.\r\n[*] Custom.\r\n[3] Note text. More.");
+    assert_eq!(txt_of(&d), "[1]Main[*] sentence.[3]\n\n[1] End text.\n[*] Custom.\n[3] Note text. More.");
 }
 
 /// A copied fragment's document has the body blocks but not the note parts: no mark and no note.
@@ -1570,7 +1571,7 @@ fn plain_text_note_skips_hidden_and_deleted_runs() {
         p.insert_text(n, text, &props).unwrap();
     }
     add_note(&mut d, 14, wordcraft_doc::para::NoteKind::Footnote, "", vec![p]);
-    assert_eq!(txt_of(&d), "Main sentence.[1]\r\n\r\n[1] Seen kept");
+    assert_eq!(txt_of(&d), "Main sentence.[1]\n\n[1] Seen kept");
 }
 
 /// A note reference alone before a page break is text of its own: the paragraph the break splits
@@ -1579,7 +1580,7 @@ fn plain_text_note_skips_hidden_and_deleted_runs() {
 fn plain_text_note_before_a_page_break_keeps_the_paragraph_whole() {
     let mut d = Document::from_text("\u{000C}after");
     add_note(&mut d, 0, wordcraft_doc::para::NoteKind::Footnote, "", vec![Paragraph::with_text("Note text.", CharProps::default())]);
-    assert_eq!(txt_of(&d), "[1]\u{000C}after\r\n\r\n[1] Note text.");
+    assert_eq!(txt_of(&d), "[1]\u{000C}after\n\n[1] Note text.");
 }
 
 /// "Left", a positional tab, then "Right", in a paragraph indented by `indents` (left, right).
