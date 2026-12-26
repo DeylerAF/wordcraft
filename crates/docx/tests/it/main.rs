@@ -13,6 +13,7 @@ mod custom_xml;
 mod default_font;
 mod default_size;
 mod drawing_payload;
+mod drop_cap_letters;
 mod east_asian_lang;
 mod east_asian_layout;
 mod emphasis_marks;

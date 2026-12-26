@@ -139,6 +139,92 @@ fn enlarge(paragraph: &mut El, sign: char, cap: &DropCap) {
     });
 }
 
+/// The first of the characters that tell the shared reader how many letters a drop cap has: the
+/// character `COUNT_FIRST + n` stands for `n` letters at the beginning of the paragraph it joins.
+const COUNT_FIRST: u32 = 0xF_0000;
+/// The most letters a frame can have to be marked: the shared reader joins a frame of at most
+/// sixteen bytes to its paragraph, and the mark takes four of them.
+const MARK_MOST: usize = 12;
+
+/// `text`, some markup of the shared reader, with the count of letters where each drop cap of a
+/// frame is marked ([`mark_paragraph`]). `None` when none is.
+pub(crate) fn mark_letters(text: &str) -> Option<String> {
+    let mut edit = Edit::new(text);
+    let mut from = 0;
+    while let Some(at) = text.get(from..)?.find("<w:framePr ").map(|i| from + i) {
+        from = at + "<w:framePr ".len();
+        let before = text.get(..at)?;
+        let start = ["<w:p>", "<w:p "].iter().filter_map(|tag| before.rfind(tag)).max();
+        let end = text.get(from..)?.find("</w:p>").map(|i| from + i + "</w:p>".len());
+        let (Some(start), Some(end)) = (start, end) else { continue };
+        let Some(mut paragraph) = text.get(start..end).and_then(element) else { continue };
+        if mark_paragraph(&mut paragraph) {
+            edit.replace(start, end, &paragraph.to_xml());
+            from = end;
+        }
+    }
+    edit.finish()
+}
+
+/// Marks the first text of a frame paragraph that is a drop cap of letters only: plain runs of
+/// text, two to twelve characters with no space in them. `false` when it isn't one.
+fn mark_paragraph(paragraph: &mut El) -> bool {
+    let frame = paragraph.child("w:pPr").and_then(|look| look.child("w:framePr"));
+    if frame.and_then(|frame| frame.attr("w:dropCap")).is_none() {
+        return false;
+    }
+    if paragraph.elements().any(|e| !matches!(e.name.as_str(), "w:pPr" | "w:r")) {
+        return false;
+    }
+    let (mut letters, mut bytes) = (0, 0);
+    for run in paragraph.elements().filter(|e| e.name == "w:r") {
+        for e in run.elements() {
+            match e.name.as_str() {
+                "w:rPr" => {}
+                "w:t" => {
+                    let text = e.text();
+                    if text.chars().any(|c| c.is_whitespace() || c.is_control() || u32::from(c) >= COUNT_FIRST) {
+                        return false;
+                    }
+                    letters += text.chars().count();
+                    bytes += text.len();
+                }
+                _ => return false,
+            }
+        }
+    }
+    let Some(mark) = char::from_u32(COUNT_FIRST + letters as u32).filter(|_| (2..=MARK_MOST).contains(&letters) && bytes <= MARK_MOST) else {
+        return false;
+    };
+    let mut marked = false;
+    for t in paragraph.elements_mut().filter(|e| e.name == "w:r").flat_map(|run| run.elements_mut().filter(|e| e.name == "w:t")) {
+        if !marked {
+            t.children = vec![Node::Text(format!("{mark}{}", t.text()))];
+            marked = true;
+        }
+    }
+    marked
+}
+
+/// Takes the mark of a joined drop cap ([`mark_letters`]) out of its text and runs, and gives the
+/// number of its letters. `None` for a paragraph without one.
+pub(crate) fn take_letters(paragraph: &mut Paragraph) -> Option<usize> {
+    let mark = paragraph.text.chars().next().filter(|c| (COUNT_FIRST + 2..=COUNT_FIRST + MARK_MOST as u32).contains(&u32::from(*c)))?;
+    let letters = (u32::from(mark) - COUNT_FIRST) as usize;
+    paragraph.text.drain(..mark.len_utf8());
+    let mut cut = mark.len_utf8();
+    for run in paragraph.runs.iter_mut() {
+        if cut == 0 {
+            break;
+        }
+        let taken = run.len.min(cut);
+        run.len -= taken;
+        cut -= taken;
+    }
+    paragraph.runs.retain(|run| run.len > 0);
+    Some(letters)
+}
+
 /// The text of a run, or what was one before it was deleted with changes tracked.
 fn is_text(e: &El) -> bool {
     matches!(e.name.as_str(), "w:t" | "w:delText")

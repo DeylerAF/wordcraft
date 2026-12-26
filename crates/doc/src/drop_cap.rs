@@ -5,6 +5,7 @@
 //! like the others when the drop cap goes; [`ParaProps::drop_cap_letter`](crate::ParaProps) keeps what
 //! the file said.
 
+use crate::CharProps;
 use crate::para::{OBJ, Run};
 use crate::props::{DropCapLetter, LineSpacing};
 use crate::{Document, Paragraph};
@@ -20,6 +21,37 @@ const FEET_OF_LINE: f32 = 0.8;
 const FEET: f32 = 0.9;
 
 impl Paragraph {
+    /// Joins a drop cap of `letters` characters to the text it begins, as the file's joining of the
+    /// frame and the paragraph after it has them. The count is the one of the frame: the letters can
+    /// have the format of the text behind them, so the runs can't tell them apart. Letters without a
+    /// size of their own get a size of zero, which the layout works out from the lines.
+    pub fn settle_drop_cap_of(&mut self, letters: usize) {
+        let stands = |p: &CharProps| (p.size, p.size_cs, p.position, p.spacing);
+        if self.props.drop_cap.unwrap_or(0) == 0 {
+            return;
+        }
+        let Some(end) = self.text.char_indices().nth(letters).map(|(i, _)| i) else { return };
+        let Some(letter_count) = u8::try_from(letters).ok().filter(|n| (1..=MOST).contains(&usize::from(*n))) else { return };
+        let own = stands(self.props_at(0));
+        let text = stands(self.props_of_char(end));
+        let (size, raise) = match own.0.filter(|size| size.is_finite() && *size > 0.0) {
+            Some(size) => (size, own.2.filter(|p| p.is_finite()).unwrap_or(0.0)),
+            None => (0.0, 0.0),
+        };
+        // The runs that begin in the letters take the text's format: the letters are the text's now.
+        let mut at = 0;
+        for run in self.runs.iter_mut() {
+            if at >= end {
+                break;
+            }
+            (run.props.size, run.props.size_cs, run.props.position, run.props.spacing) = text;
+            at += run.len;
+        }
+        self.props.drop_cap_letter = Some(DropCapLetter { letters: letter_count, size, line: 0.0, raise });
+        self.normalize();
+        self.touch();
+    }
+
     /// Gives the letters of a drop cap that a file had in a size and a place of their own those of
     /// the text behind them, and keeps their own in the paragraph's properties.
     pub fn settle_drop_cap(&mut self) {
@@ -125,6 +157,24 @@ mod tests {
         let mut alone = Paragraph::with_text("O", CharProps::default());
         alone.props.drop_cap = Some(3);
         assert_eq!(doc.drop_cap_letter(&alone), None);
+    }
+
+    #[test]
+    fn letters_of_a_frame_are_counted_where_it_is_joined() {
+        // The letters have the format of the text behind them, so the count comes from the join.
+        let mut p = Paragraph::with_text("\u{201c}A", CharProps::default());
+        p.append(Paragraph::with_text("lpha text", CharProps { size: Some(12.0), ..Default::default() }));
+        p.props.drop_cap = Some(2);
+        p.settle_drop_cap_of(2);
+        assert_eq!(p.props.drop_cap_letter, Some(DropCapLetter { letters: 2, size: 0.0, line: 0.0, raise: 0.0 }));
+        assert_eq!(p.props_at(0).size, Some(12.0), "the letters take the text's size");
+        let doc = Document::new();
+        assert_eq!(doc.drop_cap_letter(&p).map(|(len, own)| (len, own.letters)), Some(("\u{201c}A".len(), 2)));
+        // A count that leaves no text behind is no drop cap.
+        let mut alone = Paragraph::with_text("\u{201c}A", CharProps::default());
+        alone.props.drop_cap = Some(2);
+        alone.settle_drop_cap_of(2);
+        assert_eq!(alone.props.drop_cap_letter, None);
     }
 
     #[test]

@@ -99,7 +99,15 @@ fn paragraph_value_from_shared(source: craft_wordmodel::para::Paragraph, carried
     paragraph.mark = convert(mark)?;
     paragraph.objects = objects.into_iter().map(|o| object_value_from_shared(o, carried)).collect::<Result<_, _>>()?;
     paragraph.section = section.map(|section| convert(*section).map(Box::new)).transpose()?;
-    paragraph.settle_drop_cap();
+    // Only a drop cap can carry the mark of its letters ([`crate::drop_caps::mark_letters`]).
+    let letters = if paragraph.props.drop_cap.is_some() { crate::drop_caps::take_letters(&mut paragraph) } else { None };
+    match letters {
+        // A frame of letters the shared reader joined to the paragraph after it: its count is the frame's.
+        Some(letters) if paragraph.text.chars().count() > letters => paragraph.settle_drop_cap_of(letters),
+        // A frame of letters alone is no drop cap, as it was before.
+        Some(_) => {}
+        None => paragraph.settle_drop_cap(),
+    }
     Ok(paragraph)
 }
 

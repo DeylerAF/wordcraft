@@ -104,10 +104,12 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
 }
 
 /// `text`, some markup, with what the shared reader doesn't know in terms it does: the presets of
-/// shapes ([`presets::mark`]) and the looks of pictures ([`looks::mark`]). `None` when it has none.
+/// shapes ([`presets::mark`]), the looks of pictures ([`looks::mark`]) and the letters of drop caps
+/// ([`drop_caps::mark_letters`]). `None` when it has none.
 fn marked(text: &str, keeps: &looks::Keeps) -> Option<String> {
     let presets = presets::mark(text);
-    looks::mark(presets.as_deref().unwrap_or(text), keeps).or(presets)
+    let looks = looks::mark(presets.as_deref().unwrap_or(text), keeps).or(presets);
+    drop_caps::mark_letters(looks.as_deref().unwrap_or(text)).or(looks)
 }
 
 /// Read a Word XML file (`.xml`).
