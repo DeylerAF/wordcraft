@@ -3825,6 +3825,57 @@ fn shape_gradients_export_as_shadings() {
     assert!(raw.contains("/ca 0.3"), "30% opaque fill");
 }
 
+/// The numbers of the radial shading in the PDF of one shape filled with `fill`: the centre and the radius of its first
+/// circle and those of its last one.
+fn circles_of(fill: wordcraft_doc::fill::Fill, (w, h): (f32, f32), rot: f32) -> [f32; 6] {
+    let mut d = Document::from_text("");
+    let shape = InlineObject::Shape {
+        kind: ShapeKind::Rectangle,
+        w,
+        h,
+        fill: Some(fill),
+        stroke: None,
+        stroke_width: 0.0,
+        float: wordcraft_doc::para::Float { rot, ..Default::default() },
+        story: None,
+        freeform: None,
+        effects: Default::default(),
+        extra: Default::default(),
+    };
+    d.insert_object(&wordcraft_doc::Pos::body(0, 0), shape, &Default::default()).unwrap();
+    let raw = String::from_utf8_lossy(&export(&d, &PdfOptions { compress: false, ..Default::default() }).unwrap()).into_owned();
+    let shading = raw.split("/ShadingType 3").nth(1).expect("a radial shading");
+    let coords = shading.split_once("/Coords").and_then(|(_, rest)| rest.split_once('[')).and_then(|(_, rest)| rest.split_once(']')).unwrap().0;
+    let numbers: Vec<f32> = coords.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    numbers.try_into().unwrap()
+}
+
+/// A fade out from a corner of the shape, or turned there: its first circle touches the last one, where a reader of the
+/// file finds no way out and paints everything in the last colour. In the file it is inside that one.
+#[test]
+fn a_fade_from_a_corner_begins_inside_its_last_circle() {
+    use wordcraft_doc::fill::{Fill as ShapeFill, Gradient, GradientFlip, GradientKind, PathShape};
+    use wordcraft_doc::wordart::GradStop;
+    let stops = vec![GradStop { pos: 0.0, color: Rgb::BLACK, transparency: 0.0 }, GradStop { pos: 100.0, color: Rgb::WHITE, transparency: 0.0 }];
+    let from = |focus, rot_with_shape| {
+        let kind = GradientKind::Path { shape: PathShape::Circle, focus };
+        ShapeFill::Gradient(Arc::new(Gradient { stops: stops.clone(), kind, tile: None, rot_with_shape, flip: GradientFlip::None }))
+    };
+    for (size, rot, with_shape) in
+        [((120.0, 80.0), 0.0, true), ((133.3, 71.7), 180.0, false), ((90.0, 90.0), 45.0, false), ((400.0, 40.0), 0.0, true)]
+    {
+        for focus in [[0.0, 0.0, 100.0, 100.0], [100.0, 100.0, 0.0, 0.0], [80.0, 80.0, 0.0, 0.0]] {
+            let [fx, fy, fr, cx, cy, cr] = circles_of(from(focus, with_shape), size, rot);
+            let reach = (cx - fx).hypot(cy - fy) + fr;
+            assert!(cr > reach && cr < reach * 1.001, "{size:?} turned by {rot} from {focus:?}: {reach} in {cr}");
+        }
+    }
+    // One that begins elsewhere is as it was.
+    let [fx, fy, fr, cx, cy, cr] = circles_of(from([25.0, 25.0, 75.0, 75.0], true), (120.0, 80.0), 0.0);
+    assert!((cr - 60f32.hypot(40.0)).abs() < 1e-3 && fr == 0.0, "{cr} {fr}");
+    assert!(((cx - fx).hypot(cy - fy) - 30f32.hypot(20.0)).abs() < 1e-3);
+}
+
 /// A tagged PDF of a paragraph with one blue rectangle placed by `float`: a text box showing
 /// "Inside the box" when `text_box`.
 fn tagged_shape_pdf(float: wordcraft_doc::para::Float, text_box: bool) -> String {

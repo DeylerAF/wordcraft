@@ -74,7 +74,7 @@ pub(crate) fn paint_fill(p: &Paint) -> Fill {
             fr: *r0,
             cx: to.0,
             cy: to.1,
-            cr: *r1,
+            cr: outside(*from, *r0, *to, *r1),
             transform: Transform::default(),
             spread_method: krilla::paint::SpreadMethod::Pad,
             stops: stops(st),
@@ -85,6 +85,16 @@ pub(crate) fn paint_fill(p: &Paint) -> Fill {
         Paint::Field { .. } => return fill(Rgb::BLACK, 0.0),
     };
     Fill { paint, opacity: NormalizedF32::ONE, rule: FillRule::NonZero }
+}
+
+/// The radius of the last circle, about `to`, of a fade between two: `r1`, and a hair more where the first one, of radius
+/// `r0` about `from`, touches it from inside, as it does with its focus in a corner of the shape. All the circles between
+/// two that touch go through that point. A reader of the file can find no way out of it, and paints all of the shape in the
+/// last colour.
+fn outside(from: (f32, f32), r0: f32, to: (f32, f32), r1: f32) -> f32 {
+    const HAIR: f32 = 1e-4;
+    let reach = (to.0 - from.0).hypot(to.1 - from.1) + r0;
+    if (reach - r1).abs() <= r1 * HAIR { r1.max(reach) * (1.0 + HAIR) } else { r1 }
 }
 
 /// Whether `p` is a path field that the PDF draws as a picture (a rectangle's or an ellipse's), not as
