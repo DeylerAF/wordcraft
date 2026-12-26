@@ -6,7 +6,7 @@ use super::{
 };
 use std::collections::BTreeSet;
 use wordcraft_doc::Path;
-use wordcraft_doc::props::DropCapLetter;
+use wordcraft_doc::props::{DropCapLetter, OtherLetters};
 use wordcraft_layout::Placed;
 
 fn story_has_page_field(doc: &wordcraft_doc::Document, story: StoryRef, except: Option<usize>) -> bool {
@@ -630,7 +630,8 @@ pub(super) fn drop_cap(s: &mut Session, v: &Value) -> CmdResult {
             }
             // Its size is that of its lines and its font.
             if lines_given || font_given {
-                p.drop_cap_letter = cap.drop_cap_letter.map(|own| DropCapLetter { size: 0.0, line: 0.0, raise: 0.0, ..own });
+                p.drop_cap_letter =
+                    cap.drop_cap_letter.map(|own| DropCapLetter { letters: own.letters, size: 0.0, line: 0.0, raise: 0.0, others: Vec::new() });
             }
         } else {
             p.drop_cap = (!none).then_some(lines);
@@ -656,7 +657,7 @@ pub(crate) fn with_drop_caps(s: &mut Session, copy: Option<wordcraft_doc::Docume
     let layout = s.page_layout();
     let mut out = copy;
     for (story, path) in places {
-        let Some(own) = s.doc.para(story, &path).map(|p| p.props.drop_cap_letter) else { continue };
+        let Some(own) = s.doc.para(story, &path).map(|p| p.props.drop_cap_letter.clone()) else { continue };
         let pages = layout.pages.iter().flat_map(|page| page.items.iter().chain(&page.header).chain(&page.footer));
         let shown = pages.clone().find_map(|item| match item {
             Placed::Lines { para, story: at, path: of, l0: 0, .. } if *at == story && *of == path => Some(para.clone()),
@@ -664,9 +665,14 @@ pub(crate) fn with_drop_caps(s: &mut Session, copy: Option<wordcraft_doc::Docume
         });
         let Some((size, line, raise)) = shown.and_then(|para| para.drop_cap_in_file()) else { continue };
         // What the file said stays while the letters still stand there.
-        let raise = own.filter(|own| own.size > 0.0 && (own.raise - raise).abs() < 1.0).map_or(raise, |own| own.raise);
-        let told = DropCapLetter { letters: own.map_or(1, |own| own.letters), size, line, raise };
-        if own != Some(told)
+        let raise = own.as_ref().filter(|own| own.size > 0.0 && (own.raise - raise).abs() < 1.0).map_or(raise, |own| own.raise);
+        let mut told = DropCapLetter { letters: 1, size, line, raise, others: Vec::new() };
+        if let Some(own) = &own {
+            // The others stand where they do beside the largest ones.
+            let others = own.others.iter().map(|other| OtherLetters { raise: other.raise + raise - own.raise, ..other.clone() });
+            (told.letters, told.others) = (own.letters, others.collect());
+        }
+        if own.as_ref() != Some(&told)
             && let Ok(p) = out.get_or_insert_with(|| s.doc.clone()).para_mut(story, &path)
         {
             p.props.drop_cap_letter = Some(told);

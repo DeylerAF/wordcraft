@@ -136,8 +136,10 @@ impl ParaLayout {
     /// The drop cap as a file has it, in a line as high as those beside it: how large the letters
     /// are, that height, and how far to raise them there to stand on the last of those lines.
     pub fn drop_cap_in_file(&self) -> Option<(f32, f32, f32)> {
-        let (_, lines, _) = self.drop_cap?;
-        let letters = self.styles.get(self.clusters.first()?.style as usize)?;
+        let (letters, lines, _) = self.drop_cap?;
+        // The largest of the letters: one that is smaller has its own place beside them.
+        let letters = self.clusters.get(..letters)?.iter().filter_map(|c| self.styles.get(c.style as usize));
+        let letters = letters.reduce(|a, b| if b.size > a.size { b } else { a })?;
         let (first, lines) = (self.lines.first()?, usize::from(lines.max(1)));
         let (bottom, feet) = match self.lines.get(lines - 1) {
             Some(last) => (last.top + last.height, last.baseline),

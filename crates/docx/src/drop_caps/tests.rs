@@ -1,3 +1,4 @@
+use wordcraft_doc::props::{DropCapLetter, OtherLetters, Rgb, TextColor};
 use wordcraft_doc::{Block, CharProps, PartKind, para_block};
 
 use super::*;
@@ -58,7 +59,7 @@ fn a_drop_cap_is_as_large_in_the_file_as_it_is_to_be_shown() {
     let back = crate::read(&bytes).unwrap();
     for (p, text) in body(&back).iter().zip(["Once upon a time", "Then"]) {
         assert_eq!((p.text.as_str(), p.runs.len(), p.props_at(0).size), (text, 1, Some(12.0)));
-        assert_eq!(p.props.drop_cap_letter.map(|own| own.letters), Some(1));
+        assert_eq!(p.props.drop_cap_letter.as_ref().map(|own| own.letters), Some(1));
         assert_eq!(p.props.line_spacing, None);
     }
     let again = markup(&crate::write(&back).unwrap(), "word/document.xml");
@@ -70,9 +71,9 @@ fn a_drop_cap_is_as_large_in_the_file_as_it_is_to_be_shown() {
 #[test]
 fn the_letters_of_another_program_keep_their_size() {
     let mut doc = document([paragraph("\u{201c}Once,\u{201d} it began", 4)]);
-    let own = DropCapLetter { letters: 2, size: 61.5, line: 52.0, raise: -7.5 };
+    let own = DropCapLetter { letters: 2, size: 61.5, line: 52.0, raise: -7.5, others: Vec::new() };
     if let Ok(p) = doc.para_mut(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0)) {
-        p.props.drop_cap_letter = Some(own);
+        p.props.drop_cap_letter = Some(own.clone());
         p.props.drop_cap_font = Some("Georgia".into());
     }
     let bytes = crate::write(&doc).unwrap();
@@ -86,6 +87,97 @@ fn the_letters_of_another_program_keep_their_size() {
     assert_eq!(back.props.drop_cap_letter, Some(DropCapLetter { line: 0.0, ..own }));
     assert_eq!((back.props.drop_cap, back.props.drop_cap_font.as_deref()), (Some(4), Some("Georgia")));
     assert_eq!(back.runs.len(), 1);
+}
+
+/// A document of another program: a frame of `letters`, each a run with its look, and the text behind it.
+fn framed(letters: &str, text: &str) -> Vec<u8> {
+    let main = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let frame = r#"<w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:after="0" w:line="842" w:lineRule="exact"/>"#;
+    let body = format!("<w:p><w:pPr>{frame}</w:pPr>{letters}</w:p><w:p>{text}</w:p>");
+    let mut zip = craft_zip::Writer::new();
+    let document = format!(r#"<w:document xmlns:w="{main}"><w:body>{body}</w:body></w:document>"#);
+    zip.add("word/document.xml", document.as_bytes(), craft_zip::Compression::Deflated).unwrap();
+    zip.finish().unwrap()
+}
+
+/// The letters of the frame in a file, each run with its half points, its raise and what else its look has.
+fn looks(bytes: &[u8]) -> Vec<(String, Option<String>, Option<String>, Vec<String>)> {
+    let root = markup(bytes, "word/document.xml");
+    let p = root.find_all("w:p").find(|p| p.find("w:framePr").is_some()).unwrap();
+    let value = |run: &El, name: &str| run.child("w:rPr").and_then(|look| look.child(name)).and_then(|e| e.attr("w:val")).map(str::to_string);
+    let rest = |run: &El| -> Vec<String> {
+        let of_look = run.child("w:rPr").into_iter().flat_map(|look| look.elements());
+        let known = ["w:sz", "w:szCs", "w:position"];
+        of_look.filter(|e| !known.contains(&e.name.as_str())).map(|e| e.attr("w:val").or(e.attr("w:ascii")).unwrap_or(&e.name).to_string()).collect()
+    };
+    let run = |run: &El| (run.find("w:t").unwrap().text().into_owned(), value(run, "w:sz"), value(run, "w:position"), rest(run));
+    p.find_all("w:r").map(run).collect()
+}
+
+/// Letters that do not look alike: each run of the frame keeps its size, its place, its colour and its font in a copy, and
+/// in a copy of the copy.
+#[test]
+fn letters_of_several_looks_keep_each_its_own() {
+    let run = |text: &str, look: &str| format!("<w:r><w:rPr>{look}</w:rPr><w:t>{text}</w:t></w:r>");
+    let font = |name: &str| format!(r#"<w:rFonts w:ascii="{name}" w:hAnsi="{name}"/>"#);
+    let (large, small, red) = (r#"<w:sz w:val="115"/>"#, r#"<w:sz w:val="40"/>"#, r#"<w:color w:val="C00000"/>"#);
+    let quote = "\u{201c}";
+    let look = |text: &str, size: Option<&str>, raise: Option<&str>, rest: &[&str]| {
+        (text.to_string(), size.map(str::to_string), raise.map(str::to_string), rest.iter().map(|r| r.to_string()).collect::<Vec<_>>())
+    };
+    let cases = [
+        (run(quote, large) + &run("A", small), vec![look(quote, Some("115"), None, &[]), look("A", Some("40"), None, &[])]),
+        (run(quote, small) + &run("A", large), vec![look(quote, Some("40"), None, &[]), look("A", Some("115"), None, &[])]),
+        (run(quote, "") + &run("A", large), vec![look(quote, None, None, &[]), look("A", Some("115"), None, &[])]),
+        (run(quote, large) + &run("A", ""), vec![look(quote, Some("115"), None, &[]), look("A", None, None, &[])]),
+        (
+            run(quote, &format!("{red}{large}")) + &run("A", large),
+            vec![look(quote, Some("115"), None, &["C00000"]), look("A", Some("115"), None, &[])],
+        ),
+        (run(quote, &format!("<w:b/>{large}")) + &run("A", large), vec![look(quote, Some("115"), None, &["w:b"]), look("A", Some("115"), None, &[])]),
+        (
+            run(quote, &format!("{}{large}", font("Arial"))) + &run("A", &format!("{}{large}", font("Courier New"))),
+            vec![look(quote, Some("115"), None, &["Arial"]), look("A", Some("115"), None, &["Courier New"])],
+        ),
+        (
+            run(quote, &format!(r#"<w:position w:val="20"/>{small}"#)) + &run("A", &format!(r#"<w:position w:val="-6"/>{large}"#)) + &run("l", small),
+            vec![look(quote, Some("40"), Some("20"), &[]), look("A", Some("115"), Some("-6"), &[]), look("l", Some("40"), None, &[])],
+        ),
+    ];
+    let text = r#"<w:r><w:t xml:space="preserve">lpha text after the drop cap</w:t></w:r>"#;
+    for (letters, expected) in cases {
+        let doc = crate::read(&framed(&letters, text)).unwrap();
+        let own = body(&doc).remove(0);
+        assert!(own.text.starts_with('\u{201c}') && own.text.ends_with("lpha text after the drop cap"), "{letters}: {:?}", own.text);
+        assert!(own.runs.iter().all(|run| run.props.size.is_none() && run.props.position.is_none()), "{letters}: {:?}", own.runs);
+        let copy = crate::write(&doc).unwrap();
+        assert_eq!(looks(&copy), expected, "{letters}");
+        let back = crate::read(&copy).unwrap();
+        assert_eq!(body(&back).remove(0).props.drop_cap_letter, own.props.drop_cap_letter, "{letters}");
+        assert_eq!(looks(&crate::write(&back).unwrap()), expected, "{letters}: the copy of the copy");
+        // Nothing of them is left in the text, and nothing of the text is with them.
+        let root = markup(&copy, "word/document.xml");
+        let texts: Vec<String> = root.find_all("w:p").map(|p| p.find_all("w:t").map(|t| t.text().into_owned()).collect()).collect();
+        assert_eq!(texts[1], "lpha text after the drop cap", "{letters}");
+    }
+}
+
+/// The letters behind the first one where their run is not one of the paragraph's own: in the text, in its size.
+#[test]
+fn letters_in_a_link_of_their_own_stay_in_the_text() {
+    let mut doc = document([paragraph("\u{201c}Alpha text", 3)]);
+    let quote = "\u{201c}".len();
+    if let Ok(p) = doc.para_mut(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0)) {
+        let others = vec![OtherLetters { at: 0, text: "\u{201c}".into(), size: Some(20.0), raise: 0.0 }];
+        p.props.drop_cap_letter = Some(DropCapLetter { letters: 2, size: 57.5, line: 42.0, raise: 0.0, others });
+        p.format(quote, quote + 1, &|look| look.link = Some("https://example.com/?a=1&b=2".into())).unwrap();
+        p.format(0, quote, &|look| look.color = Some(TextColor::Rgb(Rgb(0xC0, 0, 0)))).unwrap();
+    }
+    let bytes = crate::write(&doc).unwrap();
+    let root = markup(&bytes, "word/document.xml");
+    let texts: Vec<String> = root.find_all("w:p").map(|p| p.find_all("w:t").map(|t| t.text().into_owned()).collect()).collect();
+    assert_eq!(texts.concat(), "\u{201c}Alpha text", "{texts:?}");
+    assert_eq!(body(&crate::read(&bytes).unwrap())[0].text, "\u{201c}Alpha text");
 }
 
 #[test]

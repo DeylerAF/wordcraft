@@ -332,7 +332,7 @@ impl ResolvedPara {
             drop_cap_margin: p.drop_cap_margin.unwrap_or(false),
             drop_cap_distance: p.drop_cap_distance.filter(|d| d.is_finite()).unwrap_or(0.0).clamp(0.0, MAX_DROP_CAP_DISTANCE),
             drop_cap_font: p.drop_cap_font.clone().filter(|f| !f.trim().is_empty()),
-            drop_cap_letter: p.drop_cap_letter.filter(|l| l.letters > 0 && l.size.is_finite()),
+            drop_cap_letter: p.drop_cap_letter.clone().filter(|l| l.letters > 0 && l.size.is_finite()),
             // Explicit zero dimensions cancel a frame; omitted dimensions still fit its text.
             frame: p.frame.clone().filter(|f| p.drop_cap.unwrap_or(0) == 0 && (f.w != Some(0.0) || f.h != Some(0.0))).map(|mut f| {
                 f.w = f.w.filter(|v| *v != 0.0);

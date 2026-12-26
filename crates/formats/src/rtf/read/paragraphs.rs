@@ -59,7 +59,9 @@ impl Reader {
                 // The frame's letters are all of its text, whatever size they say.
                 let letters = letter.text.chars().count();
                 let mut whole = *letter;
-                for run in &mut whole.runs {
+                // Letters in a font that is not the one of the first keep it.
+                let of_first = whole.runs.first().and_then(|run| run.props.font.clone());
+                for run in whole.runs.iter_mut().filter(|run| run.props.font == of_first) {
                     run.props.font = None;
                 }
                 whole.append(paragraph);

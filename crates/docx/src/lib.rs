@@ -72,7 +72,7 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
         let importer = opts.chunks?;
         let chunk = AltChunk { content_type: shared_chunk.content_type, part: shared_chunk.part, bytes: shared_chunk.bytes };
         let doc = importer(&chunk)?;
-        match model_bridge::to_shared_marked(&doc, &|look| looks::keep(&keeps, looks::Kept::Look(look)), &|_| None) {
+        match model_bridge::to_shared_marked(&doc, &|look| looks::keep(&keeps, looks::Kept::Look(look)), &|_| Vec::new()) {
             Ok(shared) => Some(shared),
             Err(e) => {
                 log::warn!("docx: dropping alt chunk {}: {e}", chunk.part);

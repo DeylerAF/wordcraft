@@ -1357,7 +1357,7 @@ fn shapes_textboxes_equations_dropcaps_round_trip() {
     assert_eq!(got.len(), 2, "drop cap paragraph merges back");
     assert_eq!(got[1].text, dc.text);
     // The file says how large the letter is.
-    let own = got[1].props.drop_cap_letter.expect("a letter of its own");
+    let own = got[1].props.drop_cap_letter.clone().expect("a letter of its own");
     assert!(own.letters == 1 && own.size > 30.0, "{own:?}");
     assert_eq!(got[1].props, wordcraft_doc::ParaProps { drop_cap_letter: Some(own), ..dc.props });
 }

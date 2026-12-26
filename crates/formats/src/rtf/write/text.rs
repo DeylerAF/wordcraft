@@ -413,12 +413,17 @@ impl Writer<'_> {
         rest.props.drop_cap = Some(0);
         rest.section = p.section.clone();
         letter.section = None;
-        for props in letter.runs.iter_mut().map(|r| &mut r.props).chain([&mut letter.mark]) {
-            props.size = Some((own.size * 2.0).round() / 2.0);
-            props.position = Some((own.raise * 2.0).round() / 2.0);
-            if look.drop_cap_font.is_some() {
+        let half = |points: f32| (points * 2.0).round() / 2.0;
+        let stands = |props: &mut CharProps, size: Option<f32>, raise: f32, in_font: bool| {
+            (props.size, props.position) = (size.map(half), Some(half(raise)));
+            if in_font && look.drop_cap_font.is_some() {
                 props.font.clone_from(&look.drop_cap_font);
             }
+        };
+        stands(&mut letter.mark, Some(own.size), own.raise, true);
+        for piece in p.letters_alike(len, Some(&own)) {
+            let (size, raise) = piece.other.map_or((Some(own.size), own.raise), |other| (other.size, other.raise));
+            letter.format(piece.range.start, piece.range.end, &|props| stands(props, size, raise, piece.in_font)).ok()?;
         }
         letter.props.drop_cap = Some(look.drop_cap);
         letter.props.line_spacing = Some(LineSpacing::Exactly(own.line));

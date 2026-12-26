@@ -941,7 +941,7 @@ fn a_saved_drop_cap_is_drawn_as_it_was() {
         s.run("file.save", &json!({"path": path.to_string_lossy(), "copy": true})).unwrap();
         assert_eq!(s.doc.para_at(&s.sel.focus).unwrap().props.drop_cap_letter, None, "the document itself stays as it is");
         let mut back = Session::new(crate::io::open_path(&path).unwrap());
-        let own = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.unwrap();
+        let own = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.clone().unwrap();
         assert!((own.size - was.0).abs() <= 0.25 && (own.raise - was.2).abs() <= 0.25, "{name}: {own:?} {was:?}");
         let is = drawn(&mut back);
         assert!((is.0 - was.0).abs() <= 0.25 && (is.1 - was.1).abs() <= 0.05, "{name}: {is:?} {was:?}");
@@ -951,7 +951,37 @@ fn a_saved_drop_cap_is_drawn_as_it_was() {
         assert!(drawn(&mut back).0 > was.0 * 1.2, "{name}");
         back.run("insert.dropCap", &json!({"position": "none"})).unwrap();
         let p = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap();
-        assert_eq!((p.props.drop_cap_letter, p.runs.len()), (None, 1), "{name}");
+        assert_eq!((p.props.drop_cap_letter.as_ref(), p.runs.len()), (None, 1), "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A small quotation mark before the large letter: a saved file has both as large as they are drawn, the mark as much higher.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_drop_cap_keeps_the_letters_that_are_smaller() {
+    use wordcraft_doc::props::{DropCapLetter, OtherLetters};
+
+    let mut s = Session::new(wordcraft_doc::Document::from_text(&"\u{201c}Once upon a time there was a letter as high as three lines. ".repeat(8)));
+    let p = s.doc.para_mut(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0)).unwrap();
+    let others = vec![OtherLetters { at: 0, text: "\u{201c}".into(), size: Some(20.0), raise: 9.0 }];
+    p.props.drop_cap = Some(3);
+    p.props.drop_cap_letter = Some(DropCapLetter { letters: 2, size: 57.5, line: 0.0, raise: -4.0, others });
+    let dir = std::env::temp_dir().join(format!("wordcraft-drop-cap-letters-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["x.docx", "x.rtf"] {
+        let path = dir.join(name);
+        s.run("file.save", &json!({"path": path.to_string_lossy(), "copy": true})).unwrap();
+        let mut back = Session::new(crate::io::open_path(&path).unwrap());
+        let own = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.clone().unwrap();
+        let [quote] = own.others.as_slice() else { panic!("{name}: {own:?}") };
+        assert_eq!((own.letters, own.size, quote.at, quote.text.as_str(), quote.size), (2, 57.5, 0, "\u{201c}", Some(20.0)), "{name}");
+        assert!((quote.raise - own.raise - 13.0).abs() <= 0.5, "{name}: {own:?}");
+        // Another number of lines is another size, that of all of them.
+        back.sel = Selection::caret(wordcraft_doc::Pos::body(0, 0));
+        back.run("insert.dropCap", &json!({"lines": 4, "keep": true})).unwrap();
+        let own = back.doc.para_at(&wordcraft_doc::Pos::body(0, 0)).unwrap().props.drop_cap_letter.clone().unwrap();
+        assert_eq!((own.letters, own.others.len()), (2, 0), "{name}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

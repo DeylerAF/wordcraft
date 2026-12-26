@@ -346,7 +346,7 @@ pub struct NumRef {
 
 /// The large letters of a drop cap as a file has them: in a frame of one line, which is as high as
 /// the lines beside it ([`ParaProps::drop_cap_letter`]).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DropCapLetter {
     /// How many there are: a quotation mark can stand before the letter, or a whole word be large.
@@ -356,6 +356,23 @@ pub struct DropCapLetter {
     /// The height of their line, points; 0 when it isn't known.
     pub line: f32,
     /// How far they are raised in it, points; negative when they are lowered.
+    pub raise: f32,
+    /// Those of them that are not as large as the others or stand higher or lower, in the order of the text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<OtherLetters>,
+}
+
+/// Letters of a drop cap that are not as large as the others, as a small quotation mark before a large letter, or that
+/// stand higher or lower ([`DropCapLetter::others`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OtherLetters {
+    /// How many letters come before them.
+    pub at: u8,
+    /// The letters themselves: what was typed in their place since is as large as the others.
+    pub text: String,
+    /// Their size, points; `None` = the one that the style of the paragraph gives them.
+    pub size: Option<f32>,
+    /// How far they are raised in the line of the frame, points.
     pub raise: f32,
 }
 

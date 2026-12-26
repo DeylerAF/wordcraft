@@ -9068,7 +9068,7 @@ fn a_drop_cap_is_as_high_as_its_lines_are_apart() {
 fn a_drop_cap_that_a_file_sized_is_drawn_so() {
     use wordcraft_doc::props::LineSpacing;
 
-    let own = |letters, size| wordcraft_doc::props::DropCapLetter { letters, size, line: 0.0, raise: -5.0 };
+    let own = |letters, size| wordcraft_doc::props::DropCapLetter { letters, size, line: 0.0, raise: -5.0, others: Vec::new() };
     let pl = drop_cap_layout(|p| p.drop_cap_letter = Some(own(1, 57.5)));
     assert_eq!((drop_cap_sizes(&pl).0, pl.drop_cap.map(|d| d.0)), (57.5, Some(1)));
     let plain = drop_cap_layout(|_| {});
@@ -9093,6 +9093,38 @@ fn a_drop_cap_that_a_file_sized_is_drawn_so() {
         if letters.ascent + letters.descent > line { line * letters.ascent / (letters.ascent + letters.descent) } else { line - letters.descent };
     assert!((feet - raise - (third.baseline - first.top)).abs() < 0.01, "{feet} {raise}");
     assert!(framed.lines[0].height == line);
+}
+
+/// Letters of several sizes: each is drawn in its own, one after another, and one raised in its line stands higher.
+#[test]
+fn the_letters_of_a_drop_cap_are_each_of_their_size() {
+    use wordcraft_doc::props::{DropCapLetter, OtherLetters};
+
+    let others = |size, raise| {
+        move |p: &mut ParaProps| {
+            let others = vec![OtherLetters { at: 1, text: "ve".into(), size, raise }];
+            p.drop_cap_letter = Some(DropCapLetter { letters: 4, size: 57.5, line: 0.0, raise: -5.0, others });
+        }
+    };
+    let alike = drop_cap_layout(|p| p.drop_cap_letter = Some(DropCapLetter { letters: 4, size: 57.5, line: 0.0, raise: -5.0, others: Vec::new() }));
+    let sizes = |pl: &crate::para::ParaLayout| pl.clusters[..4].iter().map(|c| pl.styles[c.style as usize].size).collect::<Vec<_>>();
+    let glyph = |pl: &crate::para::ParaLayout, k: usize| {
+        let g = &pl.glyphs[pl.clusters[k].g0 as usize];
+        (g.dx, g.dy)
+    };
+    let several = drop_cap_layout(others(Some(20.0), -5.0));
+    assert_eq!((sizes(&alike), sizes(&several)), (vec![57.5; 4], vec![57.5, 20.0, 20.0, 57.5]));
+    assert!(several.drop_cap_w < alike.drop_cap_w - 20.0 && (several.lines[0].xs[4] - several.drop_cap_w).abs() < 1.0, "the text begins behind them");
+    let at: Vec<f32> = (0..4).map(|k| glyph(&several, k).0).collect();
+    assert!(at.windows(2).all(|two| two[1] > two[0] + 5.0), "one after another: {at:?}");
+    assert_eq!(glyph(&several, 1).1, glyph(&several, 0).1, "on one line");
+    let raised = drop_cap_layout(others(Some(20.0), 4.0));
+    assert_eq!((glyph(&raised, 1).1 - glyph(&several, 1).1, glyph(&raised, 3).1), (9.0, glyph(&several, 3).1));
+    // Without a size of their own they are as large as their style says.
+    let plain = drop_cap_layout(others(None, 0.0));
+    assert_eq!(sizes(&plain)[1], plain.styles[plain.clusters[5].style as usize].size);
+    // In the file it is the largest that says where they stand.
+    assert_eq!(several.drop_cap_in_file(), alike.drop_cap_in_file());
 }
 
 /// Letters taller than their exact line stand out of it above and below.

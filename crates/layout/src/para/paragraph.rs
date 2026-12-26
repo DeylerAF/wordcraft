@@ -187,7 +187,7 @@ fn drop_cap_len(p: &Paragraph, rp: &ResolvedPara) -> usize {
     if rp.drop_cap == 0 {
         return 0;
     }
-    let most = rp.drop_cap_letter.map_or(1, |l| usize::from(l.letters));
+    let most = rp.drop_cap_letter.as_ref().map_or(1, |l| usize::from(l.letters));
     let letters = p.text.chars().take(most).take_while(|c| !matches!(*c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r' | ' '));
     Some(letters.map(char::len_utf8).sum()).filter(|len| *len < p.text.len()).unwrap_or(0)
 }
@@ -278,7 +278,7 @@ impl<'a> Shaped<'a> {
     fn visible_run(&mut self, cx: &Cx, (rc, props): (&Arc<ResolvedChar>, &CharProps), range: &std::ops::Range<usize>, text: &str) {
         let shown_start = self.shown_at;
         let around = self.next_shown(cx, text.len());
-        let mut seg = self.drop_cap_letters(cx, rc, text, range.start);
+        let mut seg = self.drop_cap_letters(cx, (rc, props), range);
         if seg > 0 {
             // A drop cap is drawn apart from its word: nothing after it joins it, in this run or
             // in the runs after it (the letter can be formatted on its own).
@@ -316,40 +316,65 @@ impl<'a> Shaped<'a> {
 
     /// Drop cap: the letters at the beginning, of the size the file gives them or sized to their
     /// lines. Returns how much of the run's text they took.
-    fn drop_cap_letters(&mut self, cx: &Cx, rc: &Arc<ResolvedChar>, text: &str, start: usize) -> usize {
+    fn drop_cap_letters(&mut self, cx: &Cx, (rc, props): (&Arc<ResolvedChar>, &CharProps), run: &std::ops::Range<usize>) -> usize {
         let rp = cx.rp;
-        let Some(letters) = text.get(..cx.drop_cap.min(text.len())).filter(|letters| start == 0 && !letters.is_empty()) else { return 0 };
-        let mut big = (**rc).clone();
-        if let Some(f) = &rp.drop_cap_font {
-            big.font = f.clone();
-            big.font_cs = f.clone();
-            big.font_ea = Some(f.clone());
-            big.font_ea_theme = None;
+        if run.start >= cx.drop_cap {
+            return 0;
         }
-        big.size = match rp.drop_cap_letter {
-            Some(own) if own.size > 0.0 => own.size.clamp(1.0, 1638.0),
-            // `clamp` would panic here when the text itself is larger than 1000 pt.
-            _ => self.drop_cap_size(rp, rc, &big).min(1000.0).max(rc.size),
-        };
+        let own = rp.drop_cap_letter.as_ref();
+        let text = cx.p.text.get(..cx.drop_cap).unwrap_or("");
+        let rtl = text.chars().find_map(strong_rtl).unwrap_or(rp.bidi);
+        let mut done = run.start;
+        for piece in cx.p.letters_alike(cx.drop_cap, own).into_iter().filter(|piece| piece.range.start >= run.start && piece.range.end <= run.end) {
+            let Some(letters) = text.get(piece.range.clone()) else { continue };
+            let mut big = (**rc).clone();
+            if let Some(f) = rp.drop_cap_font.as_ref().filter(|_| piece.in_font) {
+                big.font = f.clone();
+                big.font_cs = f.clone();
+                big.font_ea = Some(f.clone());
+                big.font_ea_theme = None;
+            }
+            big.size = match (piece.other, own) {
+                (Some(other), _) => match other.size.filter(|size| size.is_finite() && *size > 0.0) {
+                    Some(size) => size.clamp(1.0, 1638.0),
+                    None => cx.res.char(&CharProps { size: None, size_cs: None, ..props.clone() }).size,
+                },
+                (None, Some(own)) if own.size > 0.0 => own.size.clamp(1.0, 1638.0),
+                // `clamp` would panic here when the text itself is larger than 1000 pt.
+                _ => self.drop_cap_size(rp, rc, &big).min(1000.0).max(rc.size),
+            };
+            // How much higher than the largest ones they stand.
+            let raise = piece.other.zip(own).map_or(0.0, |(other, own)| other.raise - own.raise);
+            self.hang_letters(letters, piece.range.start, &Arc::new(big), rtl, if raise.is_finite() { raise } else { 0.0 });
+            done = piece.range.end;
+        }
+        // Dropped: the first lines step aside by the letters and their distance from the text.
+        // In margin: they keep their indent and the letters hang left of them.
+        let indent = if rp.drop_cap_margin { 0.0 } else { self.drop_cap_w + rp.drop_cap_distance };
+        self.drop_cap = Some((self.b.clusters.len(), rp.drop_cap, indent));
+        done - run.start
+    }
+
+    /// Shapes letters that hang beside the text, one after another and after those that hang there
+    /// already, `raise` higher than their line; the lines flow at the indent `break_lines` adds.
+    fn hang_letters(&mut self, letters: &str, start: usize, look: &Arc<ResolvedChar>, rtl: bool, raise: f32) {
         let before = self.b.clusters.len();
-        self.b.shape(letters, 0, &Arc::new(big), None);
-        let w: f32 = self.b.clusters.get(before..).map(|c| c.iter().map(|c| c.adv).sum()).unwrap_or(0.0);
-        // Dropped: the first lines step aside by the letter and its distance from the text.
-        // In margin: they keep their indent and the letter hangs left of them.
-        let indent = if rp.drop_cap_margin { 0.0 } else { w + rp.drop_cap_distance };
-        self.drop_cap = Some((self.b.clusters.len() - before, rp.drop_cap, indent));
-        self.drop_cap_w = w;
-        // The letters hang beside the text, one after another; lines flow at the indent
-        // `break_lines` adds.
-        let rtl = letters.chars().find_map(strong_rtl).unwrap_or(rp.bidi);
-        let mut done = 0.0;
+        self.b.shape(letters, start, look, None);
+        let clusters = self.b.clusters.get(before..).unwrap_or(&[]);
+        let w: f32 = clusters.iter().map(|c| c.adv).sum();
+        if rtl {
+            // Those before them are at their right.
+            let first = clusters.first().map_or(self.b.glyphs.len(), |c| c.g0 as usize);
+            self.b.glyphs.iter_mut().take(first).for_each(|g| g.dx += w);
+        }
+        let mut done = if rtl { 0.0 } else { self.drop_cap_w };
         for c in self.b.clusters.iter_mut().skip(before) {
             let adv = std::mem::take(&mut c.adv);
             let x = if rtl { w - done - adv } else { done };
-            self.b.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten().for_each(|g| g.dx += x);
+            self.b.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten().for_each(|g| (g.dx, g.dy) = (g.dx + x, g.dy + raise));
             done += adv;
         }
-        letters.len()
+        self.drop_cap_w += w;
     }
 
     /// The size in which a capital of `big` reaches from the top of the first line's capitals down

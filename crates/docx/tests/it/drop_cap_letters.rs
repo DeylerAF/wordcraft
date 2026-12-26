@@ -31,7 +31,7 @@ fn letters_without_a_size_are_all_of_the_frame() {
     let p = paragraphs(&doc).remove(0);
     assert_eq!(p.text, "\u{201c}Alpha text after the drop cap.");
     assert_eq!(p.props.drop_cap, Some(2));
-    assert_eq!(p.props.drop_cap_letter.map(|own| own.letters), Some(2), "{:?}", p.props);
+    assert_eq!(p.props.drop_cap_letter.as_ref().map(|own| own.letters), Some(2), "{:?}", p.props);
     assert_eq!(doc.drop_cap_letter(&p).map(|(len, _)| len), Some("\u{201c}A".len()));
     assert_eq!(p.runs.len(), 1, "the letters are the text's own runs again");
 }
@@ -43,7 +43,7 @@ fn letters_of_several_runs_and_sizes_are_all_of_the_frame() {
     let doc = wordcraft_docx::read(&bytes).unwrap();
     let p = paragraphs(&doc).remove(0);
     assert_eq!(p.text, "\u{201c}The rest of the paragraph.");
-    assert_eq!(p.props.drop_cap_letter.map(|own| own.letters), Some(3), "{:?}", p.props);
+    assert_eq!(p.props.drop_cap_letter.as_ref().map(|own| own.letters), Some(3), "{:?}", p.props);
 }
 
 /// The paragraphs of a written package's body, as markup.
@@ -63,7 +63,7 @@ fn a_frame_of_letters_without_a_size_is_written_as_the_frame_it_was_and_stays_so
     assert!(xml.contains("<w:t>\u{201c}A</w:t>") || xml.contains("<w:t xml:space=\"preserve\">\u{201c}A</w:t>"), "{xml}");
     let back = wordcraft_docx::read(&saved).unwrap();
     let p = paragraphs(&back).remove(0);
-    assert_eq!((p.text.as_str(), p.props.drop_cap_letter.map(|own| own.letters)), ("\u{201c}Alpha text after the drop cap.", Some(2)));
+    assert_eq!((p.text.as_str(), p.props.drop_cap_letter.as_ref().map(|own| own.letters)), ("\u{201c}Alpha text after the drop cap.", Some(2)));
     // A second save changes nothing more.
     assert_eq!(document_xml(&wordcraft_docx::write(&back).unwrap()), xml);
 }
@@ -75,6 +75,6 @@ fn a_letter_with_a_combining_mark_is_two_letters() {
     let doc = wordcraft_docx::read(&bytes).unwrap();
     let p = paragraphs(&doc).remove(0);
     assert_eq!(p.text, "A\u{301}lpha text after the drop cap.");
-    assert_eq!(p.props.drop_cap_letter.map(|own| own.letters), Some(2), "{:?}", p.props);
+    assert_eq!(p.props.drop_cap_letter.as_ref().map(|own| own.letters), Some(2), "{:?}", p.props);
     assert_eq!(doc.drop_cap_letter(&p).map(|(len, _)| len), Some("A\u{301}".len()));
 }

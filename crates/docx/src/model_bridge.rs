@@ -336,9 +336,9 @@ pub(crate) fn from_shared_marked(mut source: craft_wordmodel::Document, looks: V
 /// The number that a picture with this look gets; `None` when there are no more.
 pub(crate) type Number<'a> = &'a dyn Fn(Arc<PictureLook>) -> Option<u32>;
 
-/// How much of a paragraph is a drop cap, in bytes, and the character that goes in its place
-/// ([`crate::drop_caps`]).
-pub(crate) type Letters<'a> = &'a dyn Fn(&wordcraft_doc::Paragraph) -> Option<(usize, char)>;
+/// How much of a paragraph is a drop cap, in pieces that look alike: how many bytes each is, and the
+/// character that goes in its place ([`crate::drop_caps`]).
+pub(crate) type Letters<'a> = &'a dyn Fn(&wordcraft_doc::Paragraph) -> Vec<(usize, char)>;
 
 /// How what the shared model has no place for goes into it.
 #[derive(Clone, Copy)]
@@ -408,25 +408,35 @@ fn paragraph_value_to_shared(source: &wordcraft_doc::para::Paragraph, marks: Mar
     paragraph.mark = convert(sanitize_char_props(source.mark.clone()))?;
     paragraph.objects = source.objects.iter().map(|o| object_value_to_shared(o, marks)).collect::<Result<_, _>>()?;
     paragraph.section = source.section.as_ref().map(|section| convert_ref(section.as_ref()).map(Box::new)).transpose()?;
-    if let Marks::Marked(_, letters) = marks
-        && let Some((len, sign)) = letters(source)
-    {
-        put_sign(&mut paragraph, len, sign);
+    if let Marks::Marked(_, letters) = marks {
+        put_signs(&mut paragraph, &letters(source));
     }
     Ok(paragraph)
 }
 
-/// Puts `sign` in place of the first `len` bytes of a paragraph's text, in the look of the first.
-fn put_sign(paragraph: &mut craft_wordmodel::para::Paragraph, len: usize, sign: char) {
-    let (Some(rest), Some(props)) = (paragraph.text.get(len..), paragraph.runs.first().map(|run| run.props.clone())) else { return };
-    paragraph.text = format!("{sign}{rest}");
-    let mut left = len;
-    for run in &mut paragraph.runs {
-        let taken = run.len.min(left);
-        (run.len, left) = (run.len - taken, left - taken);
+/// Puts a sign in place of each piece at the beginning of a paragraph's text, so many bytes that are in one run, in a run
+/// of its own with their look.
+fn put_signs(paragraph: &mut craft_wordmodel::para::Paragraph, pieces: &[(usize, char)]) {
+    let len: usize = pieces.iter().map(|(len, _)| len).sum();
+    let Some(rest) = paragraph.text.get(len..).filter(|_| len > 0) else { return };
+    let mut signs = Vec::with_capacity(pieces.len());
+    let mut runs = std::mem::take(&mut paragraph.runs).into_iter();
+    let mut run = runs.next();
+    for (len, sign) in pieces {
+        let mut left = *len;
+        let mut look = None;
+        while let Some(now) = run.as_mut().filter(|_| left > 0) {
+            let taken = now.len.min(left);
+            (now.len, left) = (now.len - taken, left - taken);
+            look.get_or_insert_with(|| now.props.clone());
+            if now.len == 0 {
+                run = runs.next();
+            }
+        }
+        signs.push(craft_wordmodel::para::Run { len: sign.len_utf8(), props: look.unwrap_or_default() });
     }
-    paragraph.runs.retain(|run| run.len > 0);
-    paragraph.runs.insert(0, craft_wordmodel::para::Run { len: sign.len_utf8(), props });
+    paragraph.text = pieces.iter().map(|(_, sign)| *sign).chain(rest.chars()).collect();
+    paragraph.runs = signs.into_iter().chain(run).chain(runs).collect();
 }
 
 fn object_value_to_shared(source: &wordcraft_doc::para::InlineObject, marks: Marks) -> Result<craft_wordmodel::para::InlineObject, DocxError> {
