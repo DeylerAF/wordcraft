@@ -45,11 +45,12 @@ impl Paragraph {
         let letters = self.text.get(..len).unwrap_or("");
         let mut parts: Vec<(Range<usize>, Option<&'a OtherLetters>)> = Vec::new();
         let mut done = 0;
-        for other in own.map_or(&[][..], |own| &own.others) {
-            let Some(at) = letters.char_indices().nth(usize::from(other.at)).map(|(i, _)| i).filter(|at| *at >= done) else { continue };
-            if other.text.is_empty() || !letters.get(at..).is_some_and(|rest| rest.starts_with(&other.text)) {
-                continue;
-            }
+        for other in own.map_or(&[][..], |own| &own.others).iter().filter(|other| !other.text.is_empty()) {
+            // Where they were, or behind those before them when some were typed there or taken away.
+            let was = letters.char_indices().nth(usize::from(other.at)).map(|(i, _)| i);
+            let still = was.filter(|at| *at >= done && letters.get(*at..).is_some_and(|rest| rest.starts_with(&other.text)));
+            let now = || letters.get(done..).and_then(|rest| rest.find(&other.text)).map(|at| done + at);
+            let Some(at) = still.or_else(now) else { continue };
             parts.push((done..at, None));
             done = at + other.text.len();
             parts.push((at..done, Some(other)));
@@ -289,9 +290,21 @@ mod tests {
         p.format("\u{201c}O".len(), "\u{201c}On".len(), &look).unwrap();
         assert_eq!(pieces(&p), [("\u{201c}".to_string(), Some(20.0), true), ("O".to_string(), None, true), ("n".to_string(), None, false)]);
         // What was typed in the place of a letter is as large as the others.
-        let mut typed = Paragraph::with_text("\u{2018}On upon", CharProps::default());
-        typed.props = p.props.clone();
-        assert_eq!(pieces(&typed), [("\u{2018}On".to_string(), None, true)]);
+        let after = |text: &str| Paragraph { props: p.props.clone(), ..Paragraph::with_text(text, CharProps::default()) };
+        assert_eq!(pieces(&after("\u{2018}On upon")), [("\u{2018}On".to_string(), None, true)]);
+        // A smaller letter stays one where others were typed before it or taken away.
+        assert_eq!(
+            pieces(&after("X\u{201c}Once")),
+            [("X".to_string(), None, true), ("\u{201c}".to_string(), Some(20.0), true), ("O".to_string(), None, true)]
+        );
+        let two = of_several(&[("\u{201c}", Some(20.0), None), ("A", Some(57.5), None), ("n", Some(40.0), None)]);
+        let own = two.props.drop_cap_letter.clone().unwrap();
+        let sizes = |text: &str| -> Vec<(String, Option<f32>)> {
+            let (p, len) = (after(text), text.char_indices().nth(3).unwrap().0);
+            p.letters_alike(len, Some(&own)).into_iter().map(|a| (text[a.range].to_string(), a.other.and_then(|other| other.size))).collect()
+        };
+        assert_eq!(sizes("\u{201c}nce upon"), [("\u{201c}".to_string(), Some(20.0)), ("n".to_string(), Some(40.0)), ("c".to_string(), None)]);
+        assert_eq!(sizes("And so"), [("A".to_string(), None), ("n".to_string(), Some(40.0)), ("d".to_string(), None)]);
     }
 
     #[test]
