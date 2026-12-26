@@ -13,6 +13,7 @@ mod model_bridge;
 mod presets;
 mod scheme;
 pub use scheme::copy_format_scheme;
+mod unstyled;
 mod vectors;
 
 use std::cell::RefCell;
@@ -99,6 +100,7 @@ pub fn read_with(bytes: &[u8], opts: &ReadOptions) -> Result<wordcraft_doc::Docu
     let looks = looks::resolved(keeps.take(), &shared.settings.theme_colors);
     let mut doc = model_bridge::from_shared_marked(shared, looks)?;
     scheme::read(bytes, &mut doc);
+    unstyled::settle(bytes, &mut doc);
     doc.media.extend(vectors::read(bytes));
     Ok(doc)
 }
@@ -121,6 +123,7 @@ pub fn read_xml(bytes: &[u8]) -> Result<wordcraft_doc::Document, DocxError> {
     let mut doc = model_bridge::from_shared_marked(shared, looks)?;
     if let Ok(text) = std::str::from_utf8(bytes) {
         scheme::read_flat(text, &mut doc);
+        unstyled::settle_flat(text, &mut doc);
     }
     Ok(doc)
 }

@@ -173,7 +173,7 @@ pub(crate) fn patch_markup(text: &str, doc: &Document) -> Option<String> {
 }
 
 /// The text of the part `name` of the package `bytes`.
-fn part_text(bytes: &[u8], name: &str) -> Option<String> {
+pub(crate) fn part_text(bytes: &[u8], name: &str) -> Option<String> {
     let mut archive = Archive::open(bytes, LIMITS).ok()?;
     if archive.has_duplicate_names() {
         return None;
@@ -190,7 +190,7 @@ fn part_text(bytes: &[u8], name: &str) -> Option<String> {
 
 /// The XML of the part `name` (a package part name) of the Flat OPC file `text`, as its
 /// `pkg:xmlData` holds it.
-fn flat_part<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn flat_part<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     const OPEN: &str = "<pkg:xmlData>";
     const CLOSE: &str = "</pkg:xmlData>";
     let at = text.find(&format!("pkg:name=\"/{name}\""))?;

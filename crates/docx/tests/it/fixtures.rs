@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use wordcraft_doc::fill::Fill;
 use wordcraft_doc::para::{Anchor, FloatAlign, NoteKind, ShapeKind, Wrap};
-use wordcraft_doc::props::{Align, Border, BorderStyle, Rgb, TextColor, Underline, VMerge};
+use wordcraft_doc::props::{Align, Border, BorderStyle, LineSpacing, Rgb, TextColor, Underline, VMerge};
 use wordcraft_doc::{Block, Document, InlineObject, Paragraph, RevisionKind};
 
 const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office""#;
@@ -152,16 +152,16 @@ fn repeated_style_ids_use_last() {
 }
 
 #[test]
-fn paragraph_default_presence_survives_repeated_saves() {
-    // Omission leaves paragraph defaults application-defined (ISO 29500 pPrDefault).
-    // An explicitly empty container must therefore remain distinct from omission.
-    for (defaults, present, after) in [
-        ("", false, None),
-        ("<w:docDefaults/>", false, None),
-        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", false, None),
-        ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", true, None),
-        ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", true, None),
-        ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", true, Some(8.0)),
+fn paragraph_default_spacing_survives_repeated_saves() {
+    // Word gives an omitted `w:pPrDefault` 278/240 of a line and 8 points after (the model holds that and the save writes it), while an
+    // explicitly empty container is single spacing with no space: the two stay distinct.
+    for (defaults, after) in [
+        ("", Some(8.0)),
+        ("<w:docDefaults/>", Some(8.0)),
+        ("<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>", Some(8.0)),
+        ("<w:docDefaults><w:pPrDefault/></w:docDefaults>", None),
+        ("<w:docDefaults><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>", None),
+        ("<w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after=\"160\"/></w:pPr></w:pPrDefault></w:docDefaults>", Some(8.0)),
     ] {
         let styles = format!(
             r#"<w:styles {W_NS}>{defaults}<w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style></w:styles>"#
@@ -175,9 +175,9 @@ fn paragraph_default_presence_survives_repeated_saves() {
         for _ in 0..2 {
             let bytes = wordcraft_docx::write(&d).unwrap();
             let xml = text(&unzip(&bytes), "word/styles.xml");
-            assert_eq!(xml.contains("<w:pPrDefault>"), present, "{defaults}");
+            assert!(xml.contains("<w:pPrDefault>"), "{defaults}");
             d = wordcraft_docx::read(&bytes).unwrap();
-            assert_eq!(d.styles.default_para.space_after, after);
+            assert_eq!(d.styles.default_para.space_after, after, "{defaults}");
             assert_eq!(paras(&d).iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["First", "Second"]);
         }
     }
@@ -286,15 +286,18 @@ fn locked_frame_anchor_survives_two_saves() {
 }
 
 #[test]
-fn omitted_paragraph_defaults_can_be_edited() {
+fn omitted_paragraph_defaults_are_words_and_can_be_edited() {
     let styles =
         format!(r#"<w:styles {W_NS}><w:style w:type="paragraph" w:styleId="Normal" w:default="1"><w:name w:val="Normal"/></w:style></w:styles>"#);
     let mut d = wordcraft_docx::read(&docx("<w:p/>", &[("rId1", "styles", "styles.xml")], &[("word/styles.xml", &styles)])).unwrap();
-    assert!(!d.styles.default_para_present);
+    assert!(d.styles.default_para_present);
+    assert_eq!((d.styles.default_para.space_after, d.styles.default_para.line_spacing), (Some(8.0), Some(LineSpacing::Multiple(278.0 / 240.0))));
     Arc::make_mut(&mut d.styles).default_para.space_after = Some(12.0);
     let again = wordcraft_docx::read(&wordcraft_docx::write(&d).unwrap()).unwrap();
     assert!(again.styles.default_para_present);
     assert_eq!(again.styles.default_para.space_after, Some(12.0));
+    // Editing the space keeps the line spacing Word gives the omitted element.
+    assert_eq!(again.styles.default_para.line_spacing, Some(LineSpacing::Multiple(278.0 / 240.0)));
     let new = Document::new();
     assert_eq!(wordcraft_docx::read(&wordcraft_docx::write(&new).unwrap()).unwrap().styles.default_para, new.styles.default_para);
 }
