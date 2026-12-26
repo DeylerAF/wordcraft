@@ -108,7 +108,7 @@ fn line_ends(line: &[PathSeg]) -> Option<[((f32, f32), (f32, f32)); 2]> {
     let end = |tip: (f32, f32), before: &mut dyn Iterator<Item = (f32, f32)>| {
         let far = before.map(|p| (tip.0 - p.0, tip.1 - p.1)).find(|(dx, dy)| dx.hypot(*dy) > 1e-3)?;
         let len = far.0.hypot(far.1);
-        len.is_finite().then(|| (tip, (far.0 / len, far.1 / len)))
+        len.is_finite().then_some((tip, (far.0 / len, far.1 / len)))
     };
     Some([end(*points.first()?, &mut points.iter().skip(1).copied())?, end(*points.last()?, &mut points.iter().rev().skip(1).copied())?])
 }
