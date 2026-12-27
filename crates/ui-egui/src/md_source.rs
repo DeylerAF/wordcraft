@@ -221,7 +221,17 @@ mod tests {
     #[test]
     fn the_rewrite_warning_stays_longer_than_other_messages() {
         let (mut a, dir) = opened("warning");
+        // Only what was edited changes in the file, so nothing is said of it.
         a.run("text.insert", json!({"text": "Formatted edit. "})).unwrap();
+        a.run("file.save", json!({})).unwrap();
+        let said = a.status.as_ref().map_or("", |status| status.text.as_str());
+        assert!(!said.contains("writing the Markdown out again"), "{said}");
+        // A picture has no place for a look of one of its words, so it goes with that.
+        let path = dir.join("picture.md");
+        std::fs::write(&path, "A ![big picture](a.png) here.\n").unwrap();
+        a.run("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+        a.run("edit.find", json!({"text": "picture"})).unwrap();
+        a.run("format.bold", json!({})).unwrap();
         a.run("file.save", json!({})).unwrap();
         let status = a.status.as_ref().unwrap();
         assert!(status.text.contains("writing the Markdown out again"), "{}", status.text);

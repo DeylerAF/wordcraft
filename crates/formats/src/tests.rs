@@ -235,8 +235,10 @@ fn markdown_round_trip() {
 #[test]
 fn markdown_code_fence_outgrows_its_content() {
     let line = "`".repeat(100);
-    let doc = import("md", format!("    {line}\n").as_bytes()).unwrap().unwrap();
+    let mut doc = import("md", format!("    {line}\n").as_bytes()).unwrap().unwrap();
     assert_eq!(doc.plain_text(Default::default()).trim(), line);
+    // The file's own indented code would be written as it is there.
+    doc.kept.clear();
     let out = export("md", &doc).unwrap().unwrap();
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains(&"`".repeat(101)), "the fence is longer than the content: {text}");

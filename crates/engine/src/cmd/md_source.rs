@@ -9,8 +9,9 @@
 //! that read it (Save, Export) first get the text applied, and those that change the view leave.
 //!
 //! The file's own text is kept beside the document too ([`FileText`]): while it still stands for
-//! the document, the view shows it and Save writes it, unchanged. An edit in the formatted view
-//! makes the document something only writing it out again can say.
+//! the document, the view shows it and Save writes it, unchanged. After an edit in the formatted view
+//! the blocks that nobody changed are still written as the file has them, and the others anew
+//! (`wordcraft_formats::markdown::text`).
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -118,6 +119,12 @@ pub(crate) fn text_to_save(s: &Session, path: &std::path::Path, markup: bool) ->
     exact_text(s)
 }
 
+/// Whether a save of the document in a Markdown file has to write some of it anew that nobody changed, so that it
+/// loses what only the file said.
+pub fn loses_the_file(s: &Session) -> bool {
+    wordcraft_formats::markdown::loses_the_file(&s.doc)
+}
+
 /// Command specifications for Markdown Source view toggling and text inspection.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -220,7 +227,7 @@ fn enter(s: &mut Session) -> Result<(), CmdError> {
             (text, false, lines)
         }
         None => {
-            let text = wordcraft_formats::markdown::export(&s.doc)
+            let text = wordcraft_formats::markdown::text(&s.doc)
                 .map_err(|e| CmdError::Failed(format!("the document cannot be written as Markdown: {e}")))?;
             if text.len() > MAX_SOURCE_BYTES {
                 return Err(CmdError::Failed(too_long()));
@@ -331,6 +338,7 @@ fn parse_with_lines(current: &Document, text: &str) -> Result<(Document, Vec<usi
         .map_err(|e| CmdError::Failed(format!("the Markdown cannot be read: {e}")))?;
     doc.ensure_nonempty();
     doc.kept = current.kept.clone();
+    wordcraft_formats::markdown::take_text(&mut doc, text);
     doc.settings = current.settings.clone();
     doc.core = current.core.clone();
     Arc::make_mut(&mut doc.styles).default_chr.lang = current.styles.default_chr.lang.clone();
@@ -792,18 +800,66 @@ mod tests {
         done(&path);
     }
 
-    /// Verifies formatted edits force re-exporting the document on save with a warning.
+    /// Puts the caret `off` letters into the paragraph that holds `text`.
+    fn go_to(s: &mut Session, text: &str, off: usize) {
+        let holds = |path: &Path| s.doc.para(StoryRef::Body, path).is_some_and(|para| para.plain_text().contains(text));
+        let path = s.doc.para_paths(StoryRef::Body).into_iter().find(holds).unwrap();
+        s.sel = Selection::caret(Pos { story: StoryRef::Body, path, off });
+    }
+
+    /// What is typed in the formatted view is all that changes in the file, save after save, and the view shows
+    /// the file with it.
     #[test]
-    fn an_edit_in_the_formatted_view_writes_the_document_out_again_once_with_a_warning() {
-        let (mut s, path) = open_file("formatted", "own.md", OWN.as_bytes());
-        s.run("text.insert", &json!({"text": "New "})).unwrap();
-        assert_eq!(save(&mut s)["rewritten"], true);
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.contains("New "), "{written}");
-        assert!(!written.contains("<!-- a comment -->"), "written out again: {written}");
-        s.run("text.insert", &json!({"text": "Again "})).unwrap();
-        assert_eq!(save(&mut s)["rewritten"], false, "warned once: the file holds the document's own text now");
-        done(&path);
+    fn an_edit_in_the_formatted_view_changes_only_what_was_edited() {
+        for (dir, end) in [("formatted", "\n"), ("formatted-crlf", "\r\n")] {
+            let file = OWN.replace('\n', end);
+            let (mut s, path) = open_file(dir, "own.md", file.as_bytes());
+            let read = || std::fs::read_to_string(&path).unwrap();
+            go_to(&mut s, "Last", 0);
+            s.run("text.insert", &json!({"text": "New "})).unwrap();
+            assert_eq!(save(&mut s)["rewritten"], false);
+            let once = file.replace("Last", "New Last");
+            assert_eq!(read(), once);
+            go_to(&mut s, "another", 0);
+            s.run("text.insert", &json!({"text": "yet "})).unwrap();
+            save(&mut s);
+            let twice = once.replace("another", "yet another");
+            assert_eq!(read(), twice);
+            // The view has the same text, and what is typed there and then in the document is in the file too.
+            s.run(TOGGLE, &json!({})).unwrap();
+            assert_eq!(s.md_source.as_ref().unwrap().text, twice.replace("\r\n", "\n"));
+            assert!(!s.md_source.as_ref().unwrap().loses_content);
+            set_text(&mut s, &twice.replace("\r\n", "\n").replace("<!-- a comment -->", "<!-- another one -->"));
+            s.run(TOGGLE, &json!({})).unwrap();
+            go_to(&mut s, "New", 0);
+            s.run("text.insert", &json!({"text": "Very "})).unwrap();
+            save(&mut s);
+            assert_eq!(read(), twice.replace("a comment", "another one").replace("New", "Very New"));
+            done(&path);
+        }
+    }
+
+    /// A save says when an edit took something with it that only the file says: a picture whose words got a look that
+    /// it has no place for. A line that the reader takes for something else stays with an edit beside it.
+    #[test]
+    fn a_save_says_when_more_than_the_edit_is_written_anew() {
+        for (dir, list) in [("beside", "- one\n- - -\n- two\n"), ("inside", "- one\n  ***\n- two\n")] {
+            let file = format!("<!-- a comment -->\n\nText ![big picture](a.png).\n\n{list}");
+            let (mut s, path) = open_file(&format!("rule-{dir}"), "own.md", file.as_bytes());
+            let read = || std::fs::read_to_string(&path).unwrap();
+            for (word, typed) in [("Text", "New Text"), ("two", "New two")] {
+                go_to(&mut s, word, 0);
+                s.run("text.insert", &json!({"text": "New "})).unwrap();
+                assert_eq!(save(&mut s)["rewritten"], false, "{dir}");
+                assert!(read().contains(typed), "{dir}: {}", read());
+            }
+            assert_eq!(read(), file.replace("Text", "New Text").replace("two", "New two"));
+            s.run("edit.find", &json!({"text": "picture"})).unwrap();
+            s.run("format.bold", &json!({})).unwrap();
+            assert_eq!(save(&mut s)["rewritten"], true, "{dir}: {}", read());
+            assert_eq!(read(), file.replace("Text ![big picture](a.png)", "New Text big **picture**").replace("two", "New two"));
+            done(&path);
+        }
     }
 
     /// Verifies undoing back to original kept text restores original formatting.
@@ -825,8 +881,8 @@ mod tests {
         save(&mut s);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), OWN);
         s.run("edit.redo", &json!({})).unwrap();
-        assert_eq!(save(&mut s)["rewritten"], true, "the typed text was given up for the saved one");
-        assert!(std::fs::read_to_string(&path).unwrap().contains("Typed paragraph."));
+        assert_eq!(save(&mut s)["rewritten"], false);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), typed);
         done(&path);
     }
 
@@ -916,6 +972,8 @@ mod tests {
     fn failed_markdown_conversion_keeps_document_and_reports_error() {
         let mut s = session(SAMPLE);
         s.md_file = FileText::default();
+        // Without the file there is no other conversion than the text's and the one that reads it again.
+        s.doc.kept = Default::default();
         let err = wordcraft_formats::with_shared_conversion_error("bridge failed", || s.run(TOGGLE, &json!({}))).unwrap_err();
         assert!(err.to_string().contains("bridge failed"), "{err}");
         assert!(s.md_source.is_none());

@@ -490,9 +490,9 @@ fn save(s: &mut Session, v: &Value) -> CmdResult {
     let copy = super::insert::with_drop_caps(s, copy);
     let password = s.password.as_ref().map(crate::io::Password::as_str);
     // A Markdown file's own text goes back as it is while it still says what the document holds;
-    // once it doesn't (an edit in the formatted view), the document is written out again.
+    // once it doesn't (an edit in the formatted view), what was edited is written into it.
     let exact = super::md_source::text_to_save(s, &path, opts.markup);
-    let rewritten = exact.is_none() && !s.md_file.is_empty() && super::md_source::is_markdown_file(&path);
+    let rewritten = exact.is_none() && super::md_source::is_markdown_file(&path) && super::md_source::loses_the_file(s);
     let doc = copy.as_ref().unwrap_or(&s.doc);
     let mut metric_font_notices = None;
     let encrypted = password.is_some() && crate::io::can_encrypt(&path.to_string_lossy());

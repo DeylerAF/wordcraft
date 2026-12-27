@@ -20,7 +20,7 @@ use crate::model::{FBlock, FlowOpts, Fmt, Inline, ListCounter, from_doc_with, pa
 
 #[cfg(test)]
 mod legacy_oracle_tests;
-mod source;
+pub(crate) mod source;
 
 use source::Source;
 
@@ -113,12 +113,17 @@ pub fn keep(doc: &mut Document, format: &str, bytes: &[u8]) {
     doc.kept = Kept::new(KeptXml { format: format.into(), file: Some(Arc::new(bytes.into())), ..Default::default() });
 }
 
-/// `text`, with `\n` between its lines, in the encoding and with the line ends of the file of `format` that
-/// `doc` was read from.
-pub(crate) fn as_the_file(text: String, doc: &Document, format: &str) -> Vec<u8> {
+/// The text of the file of `format` that `doc` was read from, with `\n` between its lines.
+pub(crate) fn text_of(doc: &Document, format: &str) -> Option<String> {
+    Some(Source::of(doc, format)?.text().replace("\r\n", "\n"))
+}
+
+/// `text`, with `\n` between its lines, as the file of `format` that `doc` was read from writes it: in its
+/// encoding, with its line ends, and with the bytes of the lines that say the same.
+pub(crate) fn as_the_file(text: &str, doc: &Document, format: &str) -> Vec<u8> {
     match Source::of(doc, format) {
-        Some(source) => source.with_text(&text),
-        None => text.into_bytes(),
+        Some(source) => source.with_lines(&text.split('\n').map(Cow::from).collect::<Vec<_>>(), ""),
+        None => text.into(),
     }
 }
 

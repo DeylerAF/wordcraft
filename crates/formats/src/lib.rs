@@ -184,7 +184,7 @@ pub fn export_with(ext: &str, doc: &Document, opts: &ExportOptions) -> Option<Re
     let notes = if opts.comments { comments::notes(doc) } else { Vec::new() };
     let out: Result<Vec<u8>, String> = match ext.as_str() {
         "txt" | "text" => txt::export_with(doc, &comments::text(&notes)),
-        "md" | "markdown" => markdown::export(doc).map(|text| txt::as_the_file(text + &comments::markdown(&notes), doc, MARKDOWN)),
+        "md" | "markdown" => markdown::text(doc).map(|text| txt::as_the_file(&(text + &comments::markdown(&notes)), doc, MARKDOWN)),
         "html" | "htm" | "xhtml" => html::export(doc).map(|page| comments::in_page(page, &notes).into_bytes()),
         "rtf" => rtf::export(doc).map(String::into_bytes),
         "odt" => odt::export(doc),

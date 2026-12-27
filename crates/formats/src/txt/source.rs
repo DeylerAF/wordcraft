@@ -144,11 +144,8 @@ impl<'a> Source<'a> {
         Some(Source { bytes, text, letters, end })
     }
 
-    /// `text`, with `\n` between its lines, written as the file is.
-    pub fn with_text(&self, text: &str) -> Vec<u8> {
-        let text = text.replace('\n', self.end);
-        let bytes = self.letters.write(&text).map(|bytes| [self.letters.mark(), &bytes].concat());
-        read_again(bytes, &text)
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// The file with the lines `now` and `after` at the end, with `\n` where a line ends inside one of them. A
@@ -200,7 +197,7 @@ fn read_again(bytes: Option<Vec<u8>>, text: &str) -> Vec<u8> {
 
 /// What a line of a document is to the file it was read from.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Place {
+pub(crate) enum Place {
     /// This line of the file, which says the same.
     Same(usize),
     /// Another in the place of this one.
@@ -209,7 +206,7 @@ enum Place {
 }
 
 impl Place {
-    fn line(self) -> Option<usize> {
+    pub fn line(self) -> Option<usize> {
         match self {
             Place::Same(line) | Place::Instead(line) => Some(line),
             Place::New => None,
@@ -218,7 +215,7 @@ impl Place {
 }
 
 /// What each line of `now` is to those of the file, `was`.
-fn places(was: &[Cow<str>], now: &[Cow<str>]) -> Vec<Place> {
+pub(crate) fn places(was: &[Cow<str>], now: &[Cow<str>]) -> Vec<Place> {
     // The lines that say the same have the same number.
     let mut numbers: HashMap<&str, usize> = HashMap::new();
     let mut numbered = Vec::with_capacity(was.len() + now.len());
