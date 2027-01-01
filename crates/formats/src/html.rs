@@ -71,7 +71,7 @@ fn in_its_language(doc: Document, html: &str) -> Result<Document, String> {
 }
 
 pub fn export(doc: &Document) -> Result<String, String> {
-    Ok(craft_html::doc::export(&to_shared(&doc.with_letters_in_text())?))
+    Ok(craft_html::doc::export(&to_shared(&doc.with_letters_in_text().with_boxes_in_text())?))
 }
 
 pub fn export_fragment(doc: &Document) -> Result<String, String> {

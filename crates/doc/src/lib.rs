@@ -78,6 +78,7 @@ mod review;
 pub use review::{AUTO_TEXT_GALLERY, BuildingBlock, Comment, CompareHfFlags, QUICK_PARTS_GALLERY, Revision, RevisionKind};
 
 mod block;
+mod box_text;
 mod compare;
 mod document;
 mod error;

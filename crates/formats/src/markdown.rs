@@ -101,7 +101,7 @@ pub fn import_on_with_lines(text: &str, page: &SectionProps) -> Result<(Document
 }
 
 pub fn export(doc: &Document) -> Result<String, String> {
-    Ok(as_read(&craft_markdown::export(&to_shared(&doc.with_letters_in_text())?)))
+    Ok(as_read(&craft_markdown::export(&to_shared(&doc.with_letters_in_text().with_boxes_in_text())?)))
 }
 
 /// What the writer of the library made, with its lists so that they are read as they were.

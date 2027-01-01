@@ -92,19 +92,20 @@ fn cli_text_includes_marked_stories_only_when_requested() {
     let marked = Command::new(env!("CARGO_BIN_EXE_wordcraft-cli")).args(["text", "--include-stories"]).arg(&path).output().unwrap();
     assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
     assert!(marked.status.success(), "{}", String::from_utf8_lossy(&marked.stderr));
-    assert_eq!(plain.stdout, b"1.\tBody item\n");
+    // a text box of the body is part of its text
+    assert_eq!(plain.stdout, b"1.\tBody item\nBody box\n");
     let marked = String::from_utf8(marked.stdout).unwrap();
     let lines: Vec<_> = marked.lines().collect();
-    assert_eq!(lines.len(), 14, "{marked}");
+    assert_eq!(lines.len(), 15, "{marked}");
     assert_eq!(lines[0], "[body]");
-    assert_eq!(lines[1].as_bytes(), &plain.stdout[..plain.stdout.len() - 1]);
+    assert_eq!(lines[1..3].join("\n").as_bytes(), &plain.stdout[..plain.stdout.len() - 1]);
     for (pair, kind, contents) in [
-        (2, "header", "Document code \u{263a}"),
-        (4, "header-text-box", "Visible header box \u{263a}"),
-        (6, "header-text-box", "Second header box"),
-        (8, "footer", "Controlled copy \u{263a}"),
-        (10, "footer-text-box", "Visible footer box \u{263a}"),
-        (12, "comment", "V\u{00e9}rify the code J \u{263a}"),
+        (3, "header", "Document code \u{263a}"),
+        (5, "header-text-box", "Visible header box \u{263a}"),
+        (7, "header-text-box", "Second header box"),
+        (9, "footer", "Controlled copy \u{263a}"),
+        (11, "footer-text-box", "Visible footer box \u{263a}"),
+        (13, "comment", "V\u{00e9}rify the code J \u{263a}"),
     ] {
         assert!(lines[pair].starts_with(&format!("[{kind} ")) && lines[pair].ends_with(']'), "{marked}");
         assert_eq!(lines[pair + 1], contents);
